@@ -108,6 +108,29 @@ def read_tool_bucket(tool_name: str, title: str) -> str | None:
     return None
 
 
+async def wait_mcp_ready(core: SemaCore, timeout: float = 15.0) -> None:
+    """等已启用的 MCP server 连接出结果（connected / error）再发首条消息。
+
+    MCP 配置是后台加载、连接也是后台进行的，而工具集在每轮查询开始时只拍一次快照；
+    session:ready 后立刻发消息会拿不到任何 mcp__* 工具。
+    """
+    deadline = asyncio.get_running_loop().time() + timeout
+    infos = await core.get_mcp_server_info()  # 首次调用顺带等 MCP 配置加载完成
+    while True:
+        pending = [i for i in infos
+                   if i.get("status") and i.get("connectStatus") not in ("connected", "error")]
+        if not pending:
+            break
+        if asyncio.get_running_loop().time() >= deadline:
+            print(gray(f"⚠️ MCP 未就绪，继续执行: {', '.join(i['config']['name'] for i in pending)}"))
+            break
+        await asyncio.sleep(0.2)
+        infos = await core.get_mcp_server_info()
+    for info in infos:
+        if info.get("connectStatus") == "error":
+            print(gray(f"⚠️ MCP 连接失败: {info['config']['name']}: {info.get('error', '')}"))
+
+
 async def main() -> None:
     positional = [a for a in sys.argv[1:] if not a.startswith("-")]
     if len(positional) < 2:
@@ -254,8 +277,12 @@ async def main() -> None:
                 ((d or {}).get("error") or {}).get("message") or (d or {}).get("type") or str(d)))))
         session.on(SemaEvents.STATE_UPDATE, lambda d: (
             (d or {}).get("state") == "idle" and not done.done() and done.set_result(None)))
-        session.once(SemaEvents.SESSION_READY,
-                     lambda d: asyncio.ensure_future(session.process_user_input(user_input)))
+
+        async def start_turn() -> None:
+            await wait_mcp_ready(core)
+            await session.process_user_input(user_input)
+
+        session.once(SemaEvents.SESSION_READY, lambda d: asyncio.ensure_future(start_turn()))
         await done
 
         if is_minimal:

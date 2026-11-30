@@ -95,7 +95,15 @@ public static class Run
             {
                 if (SemaJson.Str(d, "state") == "idle") done.TrySetResult(null);
             });
-            session.Once("session:ready", d => { _ = session.ProcessUserInput(userInput); });
+            session.Once("session:ready", d =>
+            {
+                // 回调跑在桥的读循环上，等 MCP 就绪不能阻塞它：换线程做等待与首条消息发送
+                _ = Task.Run(async () =>
+                {
+                    await WaitMcpReadyAsync(core);
+                    await session.ProcessUserInput(userInput);
+                });
+            });
             await done.Task;
 
             if (_verbosity == "minimal")
@@ -115,6 +123,33 @@ public static class Run
         finally
         {
             await core.Close();
+        }
+    }
+
+    /// <summary>等已启用的 MCP server 连接出结果（connected / error）再发首条消息。
+    /// MCP 配置加载与连接都在后台进行，而工具集在每轮查询开始时只拍一次快照，
+    /// session:ready 后立刻发消息会拿不到任何 mcp__* 工具。</summary>
+    private static async Task WaitMcpReadyAsync(SemaCore core, int timeoutMs = 15000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        var infos = await core.GetMCPServerInfo(); // 首次调用顺带等 MCP 配置加载完成
+        while (true)
+        {
+            var pending = infos.Where(i => i.Status
+                && i.ConnectStatus != MCPServerStatus.connected
+                && i.ConnectStatus != MCPServerStatus.error).ToList();
+            if (pending.Count == 0) break;
+            if (Environment.TickCount64 >= deadline)
+            {
+                Console.WriteLine(Gray($"⚠️ MCP 未就绪，继续执行: {string.Join(", ", pending.Select(i => i.Config?.Name ?? ""))}"));
+                break;
+            }
+            await Task.Delay(200);
+            infos = await core.GetMCPServerInfo();
+        }
+        foreach (var info in infos.Where(i => i.ConnectStatus == MCPServerStatus.error))
+        {
+            Console.WriteLine(Gray($"⚠️ MCP 连接失败: {info.Config?.Name ?? ""}: {info.Error ?? ""}"));
         }
     }
 

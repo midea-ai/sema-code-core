@@ -131,6 +131,31 @@ function parseArgs(): { projectPath: string; userInput: string; verbosity: Verbo
   return { projectPath, userInput, verbosity };
 }
 
+// 等已启用的 MCP server 连接出结果（connected / error）再发首条消息：
+// MCP 配置加载与连接都在后台进行，而工具集在每轮查询开始时只拍一次快照，
+// session:ready 后立刻发消息会拿不到任何 mcp__* 工具。
+async function waitMcpReady(core: SemaCore, timeoutMs = 15000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let infos = await core.getMCPServerInfo(); // 首次调用顺带等 MCP 配置加载完成
+  for (;;) {
+    const pending = infos.filter(
+      (i) => i.status && i.connectStatus !== 'connected' && i.connectStatus !== 'error',
+    );
+    if (pending.length === 0) break;
+    if (Date.now() >= deadline) {
+      console.log(gray(`⚠️ MCP 未就绪，继续执行: ${pending.map((i) => i.config.name).join(', ')}`));
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    infos = await core.getMCPServerInfo();
+  }
+  for (const info of infos) {
+    if (info.connectStatus === 'error') {
+      console.log(gray(`⚠️ MCP 连接失败: ${info.config.name}: ${info.error ?? ''}`));
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const { projectPath, userInput, verbosity } = parseArgs();
 
@@ -268,7 +293,9 @@ async function main(): Promise<void> {
     session.on('state:update', ({ state }: { state: string }) => {
       if (state === 'idle') resolve();
     });
-    session.once('session:ready', () => session.processUserInput(userInput));
+    session.once('session:ready', () => {
+      void waitMcpReady(core).then(() => session.processUserInput(userInput));
+    });
   });
 
   if (isMinimal) {

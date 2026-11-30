@@ -7,6 +7,8 @@ import semacore.SemaCore;
 import semacore.SemaJson;
 import semacore.SemaSession;
 import semacore.type.Constants;
+import semacore.type.MCPServerInfo;
+import semacore.type.MCPServerStatus;
 import semacore.type.SemaCoreConfig;
 
 import java.nio.file.Files;
@@ -103,7 +105,14 @@ public final class Run {
             session.on("state:update", d -> {
                 if ("idle".equals(SemaJson.str(d, "state"))) done.complete(null);
             });
-            session.once("session:ready", d -> session.processUserInput(userInput));
+            session.once("session:ready", d -> {
+                // 回调跑在 gRPC 分发线程上，禁 join/get：等 MCP 就绪会阻塞收响应，
+                // 换线程做等待与首条消息发送
+                new Thread(() -> {
+                    waitMcpReady(core);
+                    session.processUserInput(userInput);
+                }, "mcp-ready").start();
+            });
             done.join();
 
             if (verbosity.equals("minimal")) {
@@ -115,6 +124,42 @@ public final class Run {
             while (root.getCause() != null) root = root.getCause();
             System.err.println("错误: " + (root.getMessage() != null ? root.getMessage() : root));
             System.exit(1);
+        }
+    }
+
+    /**
+     * 等已启用的 MCP server 连接出结果（connected / error）再发首条消息。
+     * MCP 配置加载与连接都在后台进行，而工具集在每轮查询开始时只拍一次快照，
+     * session:ready 后立刻发消息会拿不到任何 mcp__* 工具。
+     */
+    private static void waitMcpReady(SemaCore core) {
+        long deadline = System.currentTimeMillis() + 15_000;
+        List<MCPServerInfo> infos = core.getMCPServerInfo(); // 首次调用顺带等 MCP 配置加载完成
+        while (true) {
+            List<MCPServerInfo> pending = infos.stream()
+                    .filter(i -> i.status()
+                            && i.connectStatus() != MCPServerStatus.connected
+                            && i.connectStatus() != MCPServerStatus.error)
+                    .toList();
+            if (pending.isEmpty()) break;
+            if (System.currentTimeMillis() >= deadline) {
+                String names = String.join(", ", pending.stream().map(i -> i.config().name()).toList());
+                System.out.println(gray("⚠️ MCP 未就绪，继续执行: " + names));
+                break;
+            }
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            infos = core.getMCPServerInfo();
+        }
+        for (MCPServerInfo info : infos) {
+            if (info.connectStatus() == MCPServerStatus.error) {
+                System.out.println(gray("⚠️ MCP 连接失败: " + info.config().name() + ": "
+                        + (info.error() != null ? info.error() : "")));
+            }
         }
     }
 

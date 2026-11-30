@@ -448,3 +448,28 @@ test('unpublished temporary files are reclaimed without changing committed data'
   assert.equal(existsSync(store.stem + '.txn-abandoned.messages.tmp'), false)
   store.close()
 })
+
+test('saving an empty brand-new session creates no files or project history directory', async () => {
+  const freshProject = join(root, 'empty-session-project')
+  mkdirSync(join(freshProject, '.sema'), { recursive: true })
+  const freshDir = getProjectHistoryDir(freshProject)
+
+  // 从未打开过的随机空会话：不建项目历史目录，也不写 .jsonl / .meta.json
+  saveHistory('never-used', [], [], freshProject)
+  assert.equal(existsSync(freshDir), false)
+
+  // 指定新 sessionId 经 loadHistory 打开后未发消息直接保存并关闭：不留 .jsonl / .meta.json / .lock
+  const loaded = await loadHistory('fixed-empty', freshProject)
+  assert.deepEqual(loaded.messages, [])
+  saveHistory('fixed-empty', [], [], freshProject, {}, [], true)
+  closeHistory('fixed-empty', freshProject)
+  assert.equal(resolveHistoryFile('fixed-empty', freshProject).exists, false)
+  assert.deepEqual(readdirSync(freshDir), [])
+
+  // 一旦写入过消息，后续清空（replace=true）仍会正常提交为空历史
+  saveHistory('fixed-empty', [message('m1')], [], freshProject, {}, [], true)
+  assert.equal(resolveHistoryFile('fixed-empty', freshProject).exists, true)
+  saveHistory('fixed-empty', [], [], freshProject, {}, [], true, undefined, true)
+  assert.deepEqual((await loadHistory('fixed-empty', freshProject)).messages, [])
+  closeHistory('fixed-empty', freshProject)
+})

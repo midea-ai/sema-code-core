@@ -101,9 +101,22 @@ export async function loadHistory(sessionId?: string, projectPath?: string): Pro
   catch (error) { closeHistory(sessionId, projectPath); throw error; }
 }
 
+function isEmptyHistory(data: HistoryData): boolean {
+  return data.messages.length === 0
+    && data.todos.length === 0
+    && (data.todoTasks?.length ?? 0) === 0
+    && Object.keys(data.readFileTimestamps ?? {}).length === 0
+    && !data.goal;
+}
+
 /** Synchronous commit: callers may await it, but dispose does not need an async queue. */
 export function saveHistory(sessionId: string, messages: Message[], todos?: TodoItem[], projectPath?: string, readFileTimestamps?: Record<string, number>, todoTasks?: TodoTask[], noDate?: boolean, goal?: GoalState, replace = false): void {
-  getHistoryStore(sessionId, projectPath, noDate).save({ messages, todos: todos ?? [], readFileTimestamps, todoTasks, goal }, replace);
+  const data: HistoryData = { messages, todos: todos ?? [], readFileTimestamps, todoTasks, goal };
+  // 从未打开且磁盘无文件的空会话直接跳过，避免建出空项目目录、锁与空的 .jsonl/.meta.json
+  if (!stores.has(keyOf(sessionId, projectPath)) && isEmptyHistory(data) && !resolveHistoryFile(sessionId, projectPath).exists) {
+    return;
+  }
+  getHistoryStore(sessionId, projectPath, noDate).save(data, replace);
   const now = nowMillis();
   if (now - lastHistoryCleanupTime > HISTORY_CLEANUP_INTERVAL) {
     lastHistoryCleanupTime = now;

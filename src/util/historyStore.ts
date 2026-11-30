@@ -237,6 +237,7 @@ export class HistoryStore {
   private committed: Message[] = [];
   private metadataJson = '';
   private initialized = false;
+  private hasPersisted = false;
   private encrypted = false;
   private lockToken: string | null = null;
   private needsReload = false;
@@ -320,6 +321,7 @@ export class HistoryStore {
       const messages = readMessages(file, meta.committedBytes, resolved.encrypted);
       if (messages.length !== meta.messageCount || (messages[messages.length - 1]?.uuid ?? null) !== meta.lastMessageUuid) corrupt('History metadata does not match messages');
       this.meta = meta;
+      this.hasPersisted = true;
       this.encrypted = resolved.encrypted;
       data = { messages, todos: meta.todos, todoTasks: meta.todoTasks, readFileTimestamps: meta.readFileTimestamps, ...(meta.goal && { goal: meta.goal }) };
     } else {
@@ -330,8 +332,10 @@ export class HistoryStore {
         if (!Array.isArray(data.messages)) corrupt('Invalid legacy history');
         data.messages.forEach(validateMessage);
         data.todos ??= [];
+        this.hasPersisted = true;
       } else {
         if (resolveSecurePath(this.stem + '.jsonl').exists) corrupt('Orphan JSONL without metadata or legacy history');
+        this.hasPersisted = false;
         data = { messages: [], todos: [] };
       }
     }
@@ -360,6 +364,8 @@ export class HistoryStore {
     const state = this.state(data);
     const stateJson = JSON.stringify(state);
     const pending = append ? data.messages.slice(this.committed.length) : data.messages;
+    // 从未落盘的空会话且状态无变化：不写空的 .jsonl / .meta.json
+    if (!this.hasPersisted && data.messages.length === 0 && stateJson === this.metadataJson) return;
     if (append && !pending.length && stateJson === this.metadataJson) return;
     const base = append ? this.meta!.committedBytes : 0;
     const meta: HistoryMeta = {
@@ -390,6 +396,7 @@ export class HistoryStore {
         this.rewrite(pending, meta);
       }
       this.meta = meta;
+      this.hasPersisted = true;
       this.encrypted = isEncName(this.messagePath);
       this.committed = data.messages.slice();
       this.metadataJson = stateJson;

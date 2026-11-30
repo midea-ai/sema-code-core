@@ -238,3 +238,21 @@ test('automatic compact persists the result before notification and preserves th
     assert.equal(notified, false)
   } finally { __compactTestHooks.resetDependencies() }
 })
+
+test('disposing an empty newly created session leaves no history files on disk', async () => {
+  const { SemaSession } = require('../../src/core/SemaSession') as typeof import('../../src/core/SemaSession')
+  const { getProjectHistoryDir } = require('../../src/util/savePath') as typeof import('../../src/util/savePath')
+  const histDir = getProjectHistoryDir(project)
+
+  const randomSession = await SemaSession.create()
+  const randomId = randomSession.sessionId
+  randomSession.dispose()
+  assert.equal(resolveHistoryFile(randomId, project).exists, false)
+  assert.equal(readdirSync(histDir).some(f => f.includes(randomId)), false)
+
+  const fixedId = 'empty-fixed-session'
+  const fixedSession = await SemaSession.create({ sessionId: fixedId })
+  fixedSession.dispose()
+  assert.equal(resolveHistoryFile(fixedId, project).exists, false)
+  assert.equal(readdirSync(histDir).some(f => f.includes(fixedId)), false)
+})

@@ -187,8 +187,10 @@ class Cli:
             "disabledTools": ["ask_form", "plan_to_agent"],
         })
         try:
-            self.session = await core.create_session(
-                {"sessionId": self.resume_session_id} if self.resume_session_id else {})
+            self.session = await core.create_session({
+                "permissionLevel": "Bypass",
+                **({"sessionId": self.resume_session_id} if self.resume_session_id else {}),
+            })
             print(green(f"会话id: {self.session.session_id}")
                   + gray(" (已加载历史会话)" if self.resume_session_id else " (新建会话)"))
 

@@ -14,7 +14,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Semacore" Version="2.1.10" />
+    <PackageReference Include="Semacore" Version="2.1.11" />
   </ItemGroup>
 
 </Project>

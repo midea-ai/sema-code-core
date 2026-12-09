@@ -1,6 +1,6 @@
 {
   "name": "sema-code-ui",
-  "version": "2.1.11",
+  "version": "2.1.12",
   "description": "SemaWork 命令行启动器：sema-ui 一条命令在浏览器打开基于 sema-core 的本地 Web 界面",
   "author": "AIRC Sema Team",
   "license": "MIT",

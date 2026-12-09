@@ -71,7 +71,8 @@ export function Tip({ content, align = 'left', children }: { content: React.Reac
     window.addEventListener('scroll', hide, true);
     return () => { document.removeEventListener('mousedown', hide, true); window.removeEventListener('scroll', hide, true); };
   }, [rect]);
-  if (!content) return children;
+  useEffect(() => { if (!content) cancel(); }, [content]);
+  if (!content) return <>{children}</>;
   const p = children.props;
   const child = React.cloneElement(children, {
     // 延迟 300ms 显示（与插件 Tooltip 一致），快速划过不闪；到点再量位置，锚点 hover 后可能变宽
@@ -84,20 +85,20 @@ export function Tip({ content, align = 'left', children }: { content: React.Reac
     onMouseLeave: (e: React.MouseEvent<HTMLElement>) => { p.onMouseLeave?.(e); cancel(); },
     onMouseDown: (e: React.MouseEvent<HTMLElement>) => { p.onMouseDown?.(e); cancel(); },
   });
-  if (!rect) return child;
-  const vw = window.innerWidth, vh = window.innerHeight;
-  // 默认在锚点上方，上方空间不足时放下方；水平按 align 贴边并限制在视口内
-  const style: React.CSSProperties = { position: 'fixed', zIndex: 1400 };
-  if (rect.top > 80) style.bottom = vh - rect.top + 6; else style.top = rect.bottom + 6;
-  if (align === 'right') { style.right = Math.max(8, vw - rect.right); style.maxWidth = Math.min(480, vw - (style.right as number) - 8); }
-  else { style.left = Math.max(8, Math.min(rect.left, vw - 208)); style.maxWidth = Math.min(480, vw - (style.left as number) - 8); }
-  return <>
-    {child}
-    {createPortal(
+  let portal: React.ReactNode = null;
+  if (rect) {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    // 默认在锚点上方，上方空间不足时放下方；水平按 align 贴边并限制在视口内
+    const style: React.CSSProperties = { position: 'fixed', zIndex: 1400 };
+    if (rect.top > 80) style.bottom = vh - rect.top + 6; else style.top = rect.bottom + 6;
+    if (align === 'right') { style.right = Math.max(8, vw - rect.right); style.maxWidth = Math.min(480, vw - (style.right as number) - 8); }
+    else { style.left = Math.max(8, Math.min(rect.left, vw - 208)); style.maxWidth = Math.min(480, vw - (style.left as number) - 8); }
+    portal = createPortal(
       <div style={style} className="pointer-events-none w-max bg-white border border-border rounded-lg shadow-xl px-3 py-2 text-xs leading-5 text-fg whitespace-pre-wrap [overflow-wrap:anywhere]">{content}</div>,
       document.body,
-    )}
-  </>;
+    );
+  }
+  return <>{child}{portal}</>;
 }
 
 export function MenuItem({ children, onClick, danger, disabled, hint }: { children: React.ReactNode; onClick?: () => void; danger?: boolean; disabled?: boolean; hint?: string }) {
@@ -120,9 +121,11 @@ export function useContextMenu() {
 }
 
 // ---------- Dropdown (select-like) ----------
-export interface DropdownOption<T extends string> { value: T; label: React.ReactNode; desc?: React.ReactNode; icon?: React.ReactNode; /** 该项上方画分组分割线 */ sepAbove?: boolean }
-export function Dropdown<T extends string>({ value, options, onChange, renderValue, className, tone, compact, title, footer, minWidth = 200, fitWidth }: {
+export interface DropdownOption<T extends string> { value: T; label: React.ReactNode; desc?: React.ReactNode; icon?: React.ReactNode; /** 选项悬浮提示 */ tip?: React.ReactNode; /** 该项上方画分组分割线 */ sepAbove?: boolean }
+export function Dropdown<T extends string>({ value, options, onChange, renderValue, className, tone, compact, title, tip, footer, minWidth = 200, fitWidth }: {
   value: T; options: Array<DropdownOption<T>>; onChange: (v: T) => void; renderValue?: (v: T) => React.ReactNode; className?: string; title?: string;
+  /** 触发按钮悬浮提示（面板收起时生效） */
+  tip?: React.ReactNode;
   /** 触发按钮的配色类（替换默认的 muted/hover 灰底），用于模式/档位等带状态色的按钮 */
   tone?: string;
   /** 紧凑尺寸（22px 高、小圆角），用于带底色的状态按钮，避免色块过大 */
@@ -151,22 +154,24 @@ export function Dropdown<T extends string>({ value, options, onChange, renderVal
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [rect]);
+  const trigger = (
+    <button ref={btn} title={title} onClick={() => setRect(btn.current!.getBoundingClientRect())}
+      className={cn('inline-flex items-center gap-1', compact ? 'h-[22px] px-1.5 rounded text-[11px]' : 'h-7 px-2 rounded-md text-xs', tone || 'text-muted hover:text-fg hover:bg-black/[0.05]', className)}>
+      {renderValue ? renderValue(value) : <>{cur?.icon}{cur?.label ?? value}</>}
+      <svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" stroke="currentColor" fill="none" strokeWidth="1.5" /></svg>
+    </button>
+  );
   return (
     <>
-      <button ref={btn} title={title} onClick={() => setRect(btn.current!.getBoundingClientRect())}
-        className={cn('inline-flex items-center gap-1', compact ? 'h-[22px] px-1.5 rounded text-[11px]' : 'h-7 px-2 rounded-md text-xs', tone || 'text-muted hover:text-fg hover:bg-black/[0.05]', className)}>
-        {renderValue ? renderValue(value) : <>{cur?.icon}{cur?.label ?? value}</>}
-        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" stroke="currentColor" fill="none" strokeWidth="1.5" /></svg>
-      </button>
+      {tip ? <Tip content={rect ? undefined : tip}>{trigger}</Tip> : trigger}
       <Popover anchor={rect} onClose={close} className="py-1.5" >
         {/* minWidth 不超过锚点右侧的可用宽度，配合 Popover 的 maxWidth 让长标题单行省略而不是撑出视口；
             fitWidth 时直接占满按钮到视口右缘（随所在面板宽度伸缩） */}
         <div style={fitWidth && rect
           ? { width: window.innerWidth - rect.left - 20 }
           : { minWidth: rect ? Math.min(minWidth, window.innerWidth - rect.left - 24) : minWidth }}>
-          {options.map(o => (
-            <React.Fragment key={o.value}>
-              {o.sepAbove && <MenuSep />}
+          {options.map(o => {
+            const item = (
               <button onClick={() => { onChange(o.value); close(); }} ref={o.value === value ? selectedRef : undefined}
                 className={cn('w-full flex items-center gap-2.5 text-left px-3 py-1.5 rounded hover:bg-black/[0.05] text-sm', o.value === value && 'bg-accent/10')}>
                 {o.icon && <span className="shrink-0 w-4 h-4 flex items-center justify-center">{o.icon}</span>}
@@ -176,8 +181,14 @@ export function Dropdown<T extends string>({ value, options, onChange, renderVal
                 </span>
                 {o.value === value && <svg width="14" height="14" viewBox="0 0 24 24" className="text-ok shrink-0"><path d="M5 12l5 5L20 7" stroke="currentColor" fill="none" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>}
               </button>
-            </React.Fragment>
-          ))}
+            );
+            return (
+              <React.Fragment key={o.value}>
+                {o.sepAbove && <MenuSep />}
+                {o.tip ? <Tip content={o.tip}>{item}</Tip> : item}
+              </React.Fragment>
+            );
+          })}
           {footer && <div className="mt-1 pt-1 border-t border-border">{footer(close)}</div>}
         </div>
       </Popover>

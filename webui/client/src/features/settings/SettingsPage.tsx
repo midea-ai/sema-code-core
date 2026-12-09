@@ -135,11 +135,12 @@ function ModelsSettings({ autoAdd }: { autoAdd?: boolean }) {
               </thead>
               <tbody className="divide-y divide-border">
                 {sorted.map(name => {
+                  const { provider: rawProvider } = parseProfileName(name);
                   const provider = parseProviderKey(name);
                   const task = taskOf(name);
                   return (
                     <tr key={name} className="hover:bg-black/[0.02]">
-                      <td className="px-4 py-2.5"><span className="inline-flex items-center gap-2"><ProviderLogo provider={provider} />{provider === 'custom' ? provider : providerLabel(provider)}</span></td>
+                      <td className="px-4 py-2.5"><span className="inline-flex items-center gap-2"><ProviderLogo provider={provider} />{rawProvider}</span></td>
                       <td className="px-4 py-2.5">
                         <span className="inline-flex items-center gap-2">
                           <span className="text-[13px]">{stripProviderSuffix(name)}</span>
@@ -198,10 +199,11 @@ function ModelsSettings({ autoAdd }: { autoAdd?: boolean }) {
               </thead>
               <tbody className="divide-y divide-border">
                 {imageList.map(name => {
+                  const { provider: rawProvider } = parseProfileName(name);
                   const provider = parseProviderKey(name);
                   return (
                     <tr key={name} className="hover:bg-black/[0.02]">
-                      <td className="px-4 py-2.5"><span className="inline-flex items-center gap-2"><ProviderLogo provider={provider} />{provider !== 'custom' && IMAGE_PROVIDERS[provider] ? imageProviderLabel(provider) : provider}</span></td>
+                      <td className="px-4 py-2.5"><span className="inline-flex items-center gap-2"><ProviderLogo provider={provider} />{rawProvider}</span></td>
                       <td className="px-4 py-2.5">
                         <span className="inline-flex items-center gap-2">
                           <span className="text-[13px]">{stripProviderSuffix(name)}</span>
@@ -233,13 +235,13 @@ function ModelsSettings({ autoAdd }: { autoAdd?: boolean }) {
 
 /** emptyLabel：传入时在选项最前加一个空值项（如图像模型的「不启用」） */
 function TaskRow({ label, desc, value, list, disabled, onChange, emptyLabel }: { label: string; desc: string; value: string; list: string[]; disabled: boolean; onChange: (v: string) => void; emptyLabel?: string }) {
-  const options = list.map(m => ({ value: m, label: stripProviderSuffix(m), icon: <ProviderLogo provider={parseProviderKey(m)} /> as React.ReactNode }));
+  const options = list.map(m => ({ value: m, label: stripProviderSuffix(m), icon: <ProviderLogo provider={parseProviderKey(m)} /> as React.ReactNode, tip: m }));
   return (
     <div className="flex items-start gap-4 px-4 py-3">
       {/* 标签与下拉框同高，垂直居中对齐下拉框而不是整行 */}
       <div className="w-28 shrink-0 h-9 flex items-center text-sm font-medium">{label}</div>
       <div className="flex-1 min-w-0">
-        <Dropdown value={value} options={emptyLabel ? [{ value: '', label: emptyLabel }, ...options] : options}
+        <Dropdown value={value} tip={value || undefined} options={emptyLabel ? [{ value: '', label: emptyLabel }, ...options] : options}
           onChange={onChange} minWidth={260} tone="text-fg hover:bg-black/[0.05]"
           className={cn('w-full h-9 px-3 border border-border rounded-md bg-white justify-between', disabled && 'opacity-50 pointer-events-none')}
           // 字号写在内层：Dropdown 按钮自带 text-xs，在 className 里追加 text-sm 会被它盖掉

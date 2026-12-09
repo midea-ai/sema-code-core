@@ -50,6 +50,7 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
   const interrupt = useSessions(s => s.interrupt);
   const setAgentMode = useSessions(s => s.setAgentMode);
   const setPermissionLevel = useSessions(s => s.setPermissionLevel);
+  const setModel = useSessions(s => s.setModel);
   const modelData = useApp(s => s.modelData);
   const setView = useApp(s => s.setView);
   const toast = useApp(s => s.toast);
@@ -58,6 +59,9 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
   const taRef = useRef<RefEditorHandle>(null);
   const [sending, setSending] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  // 正在进行的模型切换请求：发送前先等待落地，避免在草稿页刚切完模型就发送时带着旧模型建会话
+  const modelSwitchRef = useRef<Promise<boolean> | null>(null);
+  const [pendingDraftModel, setPendingDraftModel] = useState<string | null>(null);
   // 草稿模式下模式/档位先记着，创建会话后再下发；模式提在 store 里，DraftView 据此切换 Design 版新会话样式
   const draftMode = useSessions(s => s.draftAgentMode);
   const setDraftMode = useSessions(s => s.setDraftAgentMode);
@@ -127,6 +131,13 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
   // 输入预测 ghost：仅空输入且会话空闲时展示，用户开始输入即自然消失（input:predict 事件写入快照）
   const ghost = (!processing && draft.text === '' && draft.images.length === 0 && draft.pastes.length === 0 && snap?.predictedInput) || undefined;
   const hasModel = !!modelData?.modelList?.length;
+  // 草稿页读全局默认主模型（切换在途时优先显示刚选的模型）；已有会话优先读本次服务内存钉住的模型（未钉住或模型已被删时回退全局）
+  const sessionModel = snap?.mainModel && (!modelData?.modelList?.length || modelData.modelList.includes(snap.mainModel))
+    ? snap.mainModel
+    : undefined;
+  const currentModel = isDraft
+    ? (pendingDraftModel ?? modelData?.taskConfig?.main ?? '')
+    : (sessionModel || modelData?.taskConfig?.main || '');
   const disabled = (isDraft ? false : !snap || pending > 0) || wsStatus !== 'open';
   const agentMode = isDraft ? draftMode : (snap?.agentMode || 'Agent');
   const permissionLevel = isDraft ? draftLevel : normalizeLevel(snap?.permissionLevel || defaultLevel);
@@ -146,6 +157,32 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
     setAgentMode(sessionId!, m).catch(e => toast(e.message, 'error'));
   };
   const changeLevel = (l: PermissionLevel) => { if (isDraft) setDraftLevel(l); else setPermissionLevel(sessionId!, l).catch(e => toast(e.message, 'error')); };
+  // 任意位置切换模型都会同步更新全局默认模型；已有会话切模型走 session.switchModel（更新本会话 + 全局，不影响其他已有会话）
+  const changeModel = (m: string) => {
+    let p!: Promise<boolean>;
+    p = (async () => {
+      try {
+        if (isDraft) {
+          setPendingDraftModel(m);
+          await wsClient.request('core.switchModel', undefined, { modelName: m });
+          await useApp.getState().refreshModelData();
+        } else {
+          await setModel(sessionId!, m);
+        }
+        return true;
+      } catch (e: any) {
+        toast(e.message, 'error');
+        return false;
+      } finally {
+        if (modelSwitchRef.current === p) {
+          modelSwitchRef.current = null;
+          if (isDraft) setPendingDraftModel(null);
+        }
+      }
+    })();
+    modelSwitchRef.current = p;
+    return p;
+  };
 
   useEffect(() => { if (!active) return; taRef.current?.focus(); histIdx.current = null; }, [draftKey, active]);
 
@@ -252,9 +289,12 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
     if (!hasModel) { toast(t('chat.noModel'), 'warn'); setView({ type: 'settings', tab: 'models' }); return; }
     setSending(true);
     try {
+      // 若模型切换仍在途，先等切换完成；切换失败则中止本次发送，避免错用旧模型
+      if (modelSwitchRef.current && !(await modelSwitchRef.current)) return;
       if (isDraft) {
-        // 首次发送才创建会话记录：建会话 → 下发非默认模式/档位 → 切到会话页 → 发送；失败保留草稿
-        const rec = await useApp.getState().createSession(projectId);
+        // 首次发送才创建会话记录：读取最新全局主模型钉住本会话 → 下发非默认模式/档位 → 切到会话页 → 发送；失败保留草稿
+        const latestMain = useApp.getState().modelData?.taskConfig?.main || undefined;
+        const rec = await useApp.getState().createSession(projectId, latestMain);
         const sessions = useSessions.getState();
         if (draftMode !== 'Agent') await sessions.setAgentMode(rec.id, draftMode);
         if (draftLevel !== defaultLevel) await sessions.setPermissionLevel(rec.id, draftLevel);
@@ -401,9 +441,9 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
               onChange={changeMode} compact tone={MODE_TONE[agentMode] || NEUTRAL_TONE}
               renderValue={v => <span>{t(`mode.${v}` as any)}</span>} />
             <span className="mx-1 h-4 border-l border-border" />
-            <Dropdown value={modelData?.taskConfig?.main || ''} title={t('chat.model')} minWidth={220}
-              options={(modelData?.modelList || []).map(m => ({ value: m, label: stripProviderSuffix(m), icon: <ProviderLogo provider={parseProviderKey(m)} /> }))}
-              onChange={async m => { try { await wsClient.request('core.switchModel', undefined, { modelName: m }); await useApp.getState().refreshModelData(); } catch (e: any) { toast(e.message, 'error'); } }}
+            <Dropdown value={currentModel} title={currentModel ? undefined : t('chat.model')} tip={currentModel || undefined} minWidth={220}
+              options={(modelData?.modelList || []).map(m => ({ value: m, label: stripProviderSuffix(m), icon: <ProviderLogo provider={parseProviderKey(m)} />, tip: m }))}
+              onChange={changeModel}
               renderValue={v => v
                 ? <><ProviderLogo provider={parseProviderKey(v)} /><span className="max-w-44 truncate">{stripProviderSuffix(v)}</span></>
                 : <span className="text-muted">{modelData ? t('chat.noModel') : t('common.loading')}</span>}

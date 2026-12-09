@@ -58,6 +58,7 @@ interface SessionsState {
   respondPlanExit(sessionId: string, blockId: string, agentId: string, selected: string): Promise<void>;
   setAgentMode(sessionId: string, mode: AgentMode): Promise<void>;
   setPermissionLevel(sessionId: string, level: PermissionLevel): Promise<void>;
+  setModel(sessionId: string, modelName: string): Promise<void>;
   getForkPreview(sessionId: string, messageUuid: string): Promise<any>;
   fork(sessionId: string, messageUuid: string, restoreFiles: boolean): Promise<any>;
   /** 会话级「全部」视图：本会话受控写入过、已过滤与基线一致的文件 */
@@ -349,6 +350,18 @@ export const useSessions = create<SessionsState>((set, get) => ({
   async setPermissionLevel(sessionId, level) {
     get().local(sessionId, { type: 'permissionLevel', level });
     await wsClient.request('session.updatePermissionLevel', sessionId, { level });
+  },
+  async setModel(sessionId, modelName) {
+    const prev = get().snapshots[sessionId]?.mainModel;
+    get().local(sessionId, { type: 'mainModel', modelName });
+    try {
+      const md = await wsClient.request<{ modelName?: string }>('session.switchModel', sessionId, { modelName });
+      const effective = md?.modelName || modelName;
+      if (effective !== modelName) get().local(sessionId, { type: 'mainModel', modelName: effective });
+    } catch (e) {
+      get().local(sessionId, { type: 'mainModel', modelName: prev });
+      throw e;
+    }
   },
   async getForkPreview(sessionId, messageUuid) { return wsClient.request('session.getForkPreview', sessionId, { messageUuid }); },
   async fork(sessionId, messageUuid, restoreFiles) { return wsClient.request('session.fork', sessionId, { messageUuid, options: { restoreFiles } }); },

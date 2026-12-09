@@ -14,7 +14,7 @@ import { isAttachmentPath } from './viz';
 /** 每个会话的快问记录保留条数上限（只在内存里，不落盘） */
 const QUICKCHAT_KEEP = 10;
 
-export function createSnapshot(init: Pick<SessionSnapshot, 'sessionId' | 'workingDir' | 'agentMode' | 'permissionLevel'>): SessionSnapshot {
+export function createSnapshot(init: Pick<SessionSnapshot, 'sessionId' | 'workingDir' | 'agentMode' | 'permissionLevel'> & { mainModel?: string }): SessionSnapshot {
   return {
     ...init,
     seq: 0,
@@ -524,6 +524,10 @@ export function applyEvent(snap: SessionSnapshot, event: string, data: any, seq:
       if (data?.level) snap.permissionLevel = data.level;
       break;
 
+    case 'model:update':
+      if (typeof data?.modelName === 'string') snap.mainModel = data.modelName || undefined;
+      break;
+
     case 'session:error':
       notice(snap, seq, 'error', 'error', data?.error?.message || data?.type || '会话出错', data?.error?.code);
       break;
@@ -589,6 +593,7 @@ export type LocalAction =
   | { type: 'plan-exit'; id: string; selected: string }
   | { type: 'agentMode'; mode: SessionSnapshot['agentMode'] }
   | { type: 'permissionLevel'; level: SessionSnapshot['permissionLevel'] }
+  | { type: 'mainModel'; modelName?: string }
   /** 回车即回显用户气泡（仅前端）：input/originalInput 与发给 core 的一致，附件为原始图片 */
   | { type: 'user-pending'; id: string; input: string; originalInput?: string; attachments?: Array<{ media_type: string; data: string }> }
   /** 撤掉乐观回显：发送失败且草稿可还回，或应答已到但 core 未发输入事件（如 /quickchat）的兜底 */
@@ -629,6 +634,9 @@ export function applyLocal(snap: SessionSnapshot, action: LocalAction): SessionS
       break;
     case 'permissionLevel':
       snap.permissionLevel = action.level;
+      break;
+    case 'mainModel':
+      snap.mainModel = action.modelName || undefined;
       break;
   }
   return snap;

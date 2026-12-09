@@ -242,12 +242,14 @@ async function handle(action: string, sessionId: string | undefined, payload: an
     case 'session.create': {
       const r = await core.createSession({
         sessionId: p.sessionId, agentMode: p.agentMode, permissionLevel: p.permissionLevel,
-        mainModel: p.mainModel, quickModel: p.quickModel,
+        mainModel: typeof p.mainModel === 'string' && p.mainModel ? p.mainModel : undefined,
+        quickModel: p.quickModel,
       });
       if (!r.ok) throw new Error(r.error);
       sessions.set(r.session.sessionId, r.session);
       bindSession(r.session);
-      return { sessionId: r.session.sessionId };
+      const md = await r.session.getModelData().catch(() => null);
+      return { sessionId: r.session.sessionId, mainModel: md?.modelName || undefined };
     }
     case 'session.close': {
       if (sessionId) { core.closeSession(sessionId); sessions.delete(sessionId); }
@@ -285,6 +287,8 @@ async function handle(action: string, sessionId: string | undefined, payload: an
     case 'session.respondToPlanExit': s.respondToPlanExit(p.response); return true;
     case 'session.updateAgentMode': s.updateAgentMode(p.mode); return true;
     case 'session.updatePermissionLevel': s.updatePermissionLevel(p.level); return true;
+    case 'session.switchModel': return s.switchModel(p.modelName);
+    case 'session.getModelData': return s.getModelData();
     case 'session.getForkPreview': return s.getForkPreview(p.messageUuid);
     case 'session.fork': return s.fork(p.messageUuid, p.options);
     // 会话基线 diff：本会话受控写入过的文件清单 / 单文件 diff / 放弃修改

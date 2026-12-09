@@ -563,6 +563,8 @@ export interface SessionSnapshot {
   state: SessionState;
   agentMode: AgentMode;
   permissionLevel: PermissionLevel;
+  /** 本次服务运行期内存级主模型（modelName[provider]），不落盘；服务重启后缺省回退全局主模型 */
+  mainModel?: string;
   usage?: Usage;
   todos: TodoItem[];
   blocks: Block[];

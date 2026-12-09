@@ -125,6 +125,8 @@ export class SessionManager extends EventEmitter {
   /** 独立会话备用 worker：草稿页未选项目时预先占好目录并拉起 worker，首条消息直接复用，免冷启动 */
   private spare?: { id: string; workingDir: string };
   private sparing?: Promise<void>;
+  /** 当前全局默认主模型（来自 configWorker），用于给未记录 mainModel 的会话在复用存活 worker 时对齐最新全局主模型 */
+  private globalMainModel?: string;
 
   constructor(readonly registry: RegistryStore, entryPath: string) {
     super();
@@ -158,13 +160,13 @@ export class SessionManager extends EventEmitter {
   private transcriptPath(id: string) { return path.join(TRANSCRIPT_DIR, `${id}.json`); }
 
   /**
-   * 快照落盘。快问记录只留在内存里（服务存活期间可见，重启即清空），不写进文件；
+   * 快照落盘。快问记录与会话级主模型只留在内存里（服务存活期间可见，重启即清空），不写进文件；
    * 附图有原图路径的不写 base64，重新加载后按路径读 core 附件目录里的原图。内存里的快照不动
    */
   private async writeSnapshot(snapshot: SessionSnapshot) {
     // 快照只被本服务读取，紧凑写：带缩进的格式化会多花约两成序列化时间和一成体积。
     // 写盘走异步：序列化后的 JSON 交给 libuv 线程池，同步占用只剩序列化本身
-    await writeJsonAtomicAsync(this.transcriptPath(snapshot.sessionId), { ...snapshot, blocks: stripImageData(snapshot.blocks), quickchats: undefined }, false);
+    await writeJsonAtomicAsync(this.transcriptPath(snapshot.sessionId), { ...snapshot, blocks: stripImageData(snapshot.blocks), quickchats: undefined, mainModel: undefined }, false);
   }
 
   private loadRuntime(id: string): Runtime {
@@ -178,8 +180,9 @@ export class SessionManager extends EventEmitter {
       if (fs.existsSync(file)) snapshot = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch { /* 损坏则重建 */ }
     if (!snapshot) snapshot = createSnapshot({ sessionId: id, workingDir: rec.workingDir, agentMode: rec.agentMode, permissionLevel: rec.permissionLevel });
-    // 快问记录不持久化：旧版写进文件的那些加载时丢弃
+    // 快问记录与会话级主模型不持久化：旧版/外部写进文件的加载时丢弃，服务重启后所有会话默认跟随全局主模型
     snapshot.quickchats = undefined;
+    snapshot.mainModel = undefined;
     // 归一化旧快照：遗留的排队输入从未被处理（队列随进程消失，也不在 core 历史里），
     // 移除以免错切轮次、卡住分支或提供无效回退锚点
     if (snapshot.blocks.some(b => b.kind === 'user' && b.queued)) {
@@ -563,11 +566,19 @@ export class SessionManager extends EventEmitter {
       }
       const w = await this.pool.acquire(rec.workingDir);
       if (!w.sessions.has(sid)) {
-        await this.pool.request(w, 'session.create', undefined, {
-          sessionId: sid, agentMode: rt.snapshot.agentMode, permissionLevel: rt.snapshot.permissionLevel,
+        const created = await this.pool.request(w, 'session.create', undefined, {
+          sessionId: sid,
+          agentMode: rt.snapshot.agentMode,
+          permissionLevel: rt.snapshot.permissionLevel,
+          mainModel: rt.snapshot.mainModel || this.globalMainModel || undefined,
         });
         w.sessions.add(sid);
         this.broadcastLiveness();
+        // 把 core 实际钉住的模型同步回内存快照并推给订阅者（本次服务运行期内保持，不落盘）
+        const resolvedModel = typeof created?.mainModel === 'string' && created.mainModel ? created.mainModel : undefined;
+        if (resolvedModel !== rt.snapshot.mainModel) {
+          await this.enqueueEvent(sid, () => this.processEvent(sid, 'model:update', { modelName: resolvedModel || '' }));
+        }
       }
       return w;
     })();
@@ -666,9 +677,46 @@ export class SessionManager extends EventEmitter {
       }
       const w = await this.configWorker();
       const result = await this.pool.request(w, action, undefined, payload);
+      if ((action === 'core.getModelData' || CORE_WRITE_ACTIONS.has(action)) && result && typeof result === 'object') {
+        const main = result?.taskConfig?.main || result?.modelName || '';
+        this.globalMainModel = typeof main === 'string' && main ? main : undefined;
+      }
       if (CORE_WRITE_ACTIONS.has(action)) {
-        // 模型配置有进程内缓存：其他 worker 空闲即重启，忙者 idle 后重启
-        this.pool.markStale(w);
+        // core.switchModel 仅改全局默认主模型指针（已有会话各自钉住 mainModel、新会话显式传入），不必杀掉其他存活 worker；
+        // 其余写操作变更 modelProfiles / quick / image 指针，其他 worker 空闲即重启、忙者 idle 后重启
+        if (action !== 'core.switchModel') this.pool.markStale(w);
+        // 删除模型后，清除内存中仍指向该模型的会话钉住记录；对仍在存活 worker 中的会话同步切换或关闭，
+        // 避免同目录另一会话正忙阻止 worker 回收时，输入框已回退但后续输入仍发给已删模型
+        if (action === 'core.delModel' && typeof payload?.modelName === 'string' && payload.modelName) {
+          const deleted = payload.modelName;
+          const fallback = this.globalMainModel;
+          for (const [sid, rt] of this.runtimes) {
+            if (rt.snapshot.mainModel !== deleted) continue;
+            const rec = this.registry.getSession(sid);
+            const sw = rec ? this.pool.get(rec.workingDir) : undefined;
+            if (sw?.alive && sw.sessions.has(sid)) {
+              let switched = false;
+              if (fallback) {
+                try {
+                  await this.pool.request(sw, 'session.switchModel', sid, { modelName: fallback }, 10_000, { bump: false });
+                  switched = true;
+                } catch { /* stale worker 中无 fallback 时下面尝试关闭空闲会话 */ }
+              }
+              if (switched) continue;
+              // 切换失败且会话空闲无后台任务时直接关闭，下次操作时按最新全局模型重建
+              if (!this.isBusy(sid)) {
+                const tasks = await this.pool.request(sw, 'session.getTaskList', sid, {}, 5_000, { bump: false }).catch(() => null);
+                const hasRunning = Array.isArray(tasks) && tasks.some((t: any) => t?.status === 'running');
+                if (!hasRunning) {
+                  await this.pool.request(sw, 'session.close', sid, {}, 10_000, { bump: false }).catch(() => null);
+                  sw.sessions.delete(sid);
+                  this.broadcastLiveness();
+                }
+              }
+            }
+            this.onEvent(sid, 'model:update', { modelName: '' });
+          }
+        }
         this.broadcastAll({ event: SERVER_EVENTS.modelUpdate, data: result });
       }
       return result;
@@ -737,7 +785,35 @@ export class SessionManager extends EventEmitter {
     }
 
     const w = await this.ensureLive(sid);
+    const prevModel = action === 'session.switchModel' ? rt.snapshot.mainModel : undefined;
     const result = await this.pool.request(w, action, sid, payload);
+    if (action === 'session.switchModel') {
+      const modelName = typeof result?.modelName === 'string' && result.modelName
+        ? result.modelName
+        : (typeof payload?.modelName === 'string' && payload.modelName ? payload.modelName : undefined);
+      if (modelName) {
+        try {
+          // 无论在草稿页、任意会话输入框还是配置页切换模型，全局默认主模型均同步更新；其他已有会话保持各自内存钉住的模型不变
+          const cw = await this.configWorker();
+          const globalResult = await this.pool.request(cw, 'core.switchModel', undefined, { modelName });
+          const globalMain = globalResult?.taskConfig?.main || globalResult?.modelName || modelName;
+          this.globalMainModel = typeof globalMain === 'string' && globalMain ? globalMain : undefined;
+          if (rt.snapshot.mainModel !== modelName) {
+            applyLocal(rt.snapshot, { type: 'mainModel', modelName });
+          }
+          this.broadcastAll({ event: SERVER_EVENTS.modelUpdate, data: globalResult });
+        } catch (err) {
+          // 全局配置更新失败：把会话 worker 与内存快照回滚到切换前的模型，保持前后端一致
+          if (prevModel && prevModel !== modelName) {
+            await this.pool.request(w, 'session.switchModel', sid, { modelName: prevModel }).catch(() => null);
+            if (rt.snapshot.mainModel !== prevModel) {
+              applyLocal(rt.snapshot, { type: 'mainModel', modelName: prevModel });
+            }
+          }
+          throw err;
+        }
+      }
+    }
     if (action === 'session.toggleMcp' || action === 'session.updateMcpUseTools') this.refreshMcpElsewhere(w);
     if (action === 'session.toggleHook') this.refreshHooksElsewhere(w);
     if (action === 'session.interrupt') {
@@ -770,9 +846,10 @@ export class SessionManager extends EventEmitter {
 
   /** 新会话：建注册表记录 + 立刻拉起 worker；启动失败回滚注册表/transcript/独立目录，不留垃圾。
    * 独立会话优先复用草稿页预热好的备用目录与 worker（ensureLive 命中已存活 worker，只做 session.create） */
-  async createSession(opts: { projectId?: string }): Promise<{ record: SessionRecord; snapshot: SessionSnapshot }> {
-    const rec = this.registry.createSession({ ...opts, preallocated: opts.projectId ? undefined : this.takeSpare() });
+  async createSession(opts: { projectId?: string; mainModel?: string }): Promise<{ record: SessionRecord; snapshot: SessionSnapshot }> {
+    const rec = this.registry.createSession({ projectId: opts.projectId, preallocated: opts.projectId ? undefined : this.takeSpare() });
     const rt = this.loadRuntime(rec.id);
+    if (opts.mainModel) rt.snapshot.mainModel = opts.mainModel;
     this.broadcastRegistry();
     try {
       await this.ensureLive(rec.id);
@@ -829,6 +906,7 @@ export class SessionManager extends EventEmitter {
         state: 'idle',
         agentMode: record.agentMode,
         permissionLevel: record.permissionLevel,
+        mainModel: cloned.mainModel,
         blocks: [...cloned.blocks, {
           kind: 'branch-origin', id: `branch-origin:${record.id}`, ts: Date.now(),
           sourceSessionId: source.id, sourceTitle: source.title || '原聊天',

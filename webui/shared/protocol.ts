@@ -15,7 +15,7 @@ export const SESSION_EVENTS = [
   'pick:option:request', 'plan:exit:request', 'plan:implement',
   'compact:exec', 'compact:micro',
   'conversation:usage', 'file:reference',
-  'permissionLevel:update', 'quickchat:response',
+  'permissionLevel:update', 'model:update', 'quickchat:response',
   'hook:notice', 'goal:update',
 ] as const;
 
@@ -79,6 +79,8 @@ export const SESSION_ACTIONS = [
   'session.respondToPlanExit',
   'session.updateAgentMode',
   'session.updatePermissionLevel',
+  'session.switchModel',
+  'session.getModelData',
   'session.getForkPreview',
   'session.fork',
   // 会话基线 diff（「全部」审阅视图）：文件清单 / 单文件 diff / 放弃修改

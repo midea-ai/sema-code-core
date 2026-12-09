@@ -257,7 +257,10 @@ export class Router {
       if (!rec) throw new Error('会话不存在');
       return rec;
     };
-    this.add('POST', '/api/sessions', async (_r, _s, _p, body) => sm.createSession({ projectId: body?.projectId || undefined }));
+    this.add('POST', '/api/sessions', async (_r, _s, _p, body) => sm.createSession({
+      projectId: body?.projectId || undefined,
+      mainModel: typeof body?.mainModel === 'string' && body.mainModel ? body.mainModel : undefined,
+    }));
     this.add('POST', '/api/sessions/:id/branch', async (_r, _s, p, body) =>
       sm.branchSession(p.id, typeof body?.beforeMessageUuid === 'string' ? body.beforeMessageUuid : undefined));
     // 分页快照：不带 before 取尾部若干轮；带 before（上一页首块 id）继续往前翻

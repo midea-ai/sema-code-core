@@ -90,7 +90,7 @@ interface AppState {
   reorderProjects(ids: string[]): Promise<void>;
   removeProject(id: string, deleteFiles?: boolean): Promise<void>;
   revealProject(id: string): Promise<void>;
-  createSession(projectId?: string): Promise<SessionRecord>;
+  createSession(projectId?: string, mainModel?: string): Promise<SessionRecord>;
   renameSession(id: string, title: string): Promise<void>;
   /** 独立会话归档为项目（目录原地沿用）；注册表变化随 registry:update 广播到达 */
   sessionToProject(id: string, name: string): Promise<ProjectRecord>;
@@ -271,8 +271,8 @@ export const useApp = create<AppState>((set, get) => ({
     if (v.type === 'draft' && v.projectId === id) get().setView({ type: 'draft' });
   },
   async revealProject(id) { await api('POST', `/api/projects/${id}/reveal`); },
-  async createSession(projectId) {
-    const r = await api<{ record: SessionRecord }>('POST', '/api/sessions', { projectId });
+  async createSession(projectId, mainModel) {
+    const r = await api<{ record: SessionRecord }>('POST', '/api/sessions', { projectId, ...(mainModel ? { mainModel } : {}) });
     // 项目草稿页开的面板标签（终端/文件等）随首次发送迁移到新会话
     if (projectId && get().panels[projectId]) {
       set(s => {

@@ -21,7 +21,22 @@ export const DEFAULT_CONTEXT_LENGTH_OPTIONS = [128000, 256000, 512000, 1000000];
 export const DEFAULT_MAX_TOKENS = 64000;
 export const DEFAULT_CONTEXT_LENGTH = 1000000;
 export const DEFAULT_PROVIDER = 'deepseek';
-export const PROVIDER_ORDER = ['custom', 'deepseek', 'minimax', 'glm', 'kimi', 'qwen', 'ernie', 'mimo', 'volcengine', 'openrouter', 'anthropic', 'openai'];
+/** 提供商显示顺序 */
+export const PROVIDER_ORDER = [
+  'custom',
+  'deepseek',
+  'minimax',
+  'glm',
+  'kimi',
+  'qwen',
+  'mimo',
+  'volcengine',
+  'tencent',
+  'ernie',
+  'openrouter',
+  'anthropic',
+  'openai',
+];
 
 export const PROVIDERS: Record<string, ProviderDefaults> = {
   // 官方 Models API 默认一页只返回 20 条，带 limit 一次拉全；内置列表作为远端获取失败的兜底
@@ -41,6 +56,8 @@ export const PROVIDERS: Record<string, ProviderDefaults> = {
       { id: 'doubao-seed-2-1-turbo-260628', name: 'Doubao Seed 2.1 Turbo' },
     ],
   },
+  // 腾讯云 TokenHub 大模型网关（OpenAI 协议）
+  tencent: { name: 'TokenHub (腾讯云)', baseURL: 'https://tokenhub.tencentmaas.com/v1', modelsUrl: 'https://tokenhub.tencentmaas.com/v1/models', defaultModel: 'hy4-flash', apikeyUrl: 'https://console.cloud.tencent.com/tokenhub/apikey', defaultAdapt: 'openai' },
   deepseek: { name: 'DeepSeek', baseURL: 'https://api.deepseek.com/anthropic', modelsUrl: 'https://api.deepseek.com/v1/models', defaultModel: 'deepseek-flash', apikeyUrl: 'https://platform.deepseek.com/api_keys', defaultAdapt: 'anthropic' },
   glm: { name: 'GLM (智谱)', baseURL: 'https://open.bigmodel.cn/api/paas/v4', defaultModel: 'glm-5.3-flash', apikeyUrl: 'https://bigmodel.cn/usercenter/proj-mgmt/apikeys', defaultAdapt: 'openai' },
   openrouter: { name: 'OpenRouter', baseURL: 'https://openrouter.ai/api', modelsUrl: 'https://openrouter.ai/api/v1/models', defaultModel: 'anthropic/claude-opus-5.5', apikeyUrl: 'https://openrouter.ai/settings/keys', defaultAdapt: 'anthropic' },
@@ -57,7 +74,7 @@ export function providerLabel(k: string): string {
 }
 
 /** API Key 输入框占位：品牌名套进当前语言模板，没有品牌名（自定义接口）用通用文案 */
-const API_KEY_VENDOR: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', kimi: 'Moonshot', minimax: 'MiniMax', deepseek: 'DeepSeek', glm: 'Zhipu', qwen: 'Alibaba Cloud', openrouter: 'OpenRouter', mimo: 'Xiaomi MiMo', volcengine: 'Volcengine', ernie: 'Baidu Qianfan' };
+const API_KEY_VENDOR: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', kimi: 'Moonshot', minimax: 'MiniMax', deepseek: 'DeepSeek', glm: 'Zhipu', qwen: 'Alibaba Cloud', openrouter: 'OpenRouter', mimo: 'Xiaomi MiMo', volcengine: 'Volcengine', ernie: 'Baidu Qianfan', tencent: 'Tencent Cloud' };
 export function apiKeyPlaceholder(k: string): string {
   const vendor = API_KEY_VENDOR[k];
   return vendor ? t('settings.apiKeyPlaceholder', { name: vendor }) : t('settings.apiKeyPlaceholderGeneric');

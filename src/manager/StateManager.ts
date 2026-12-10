@@ -15,6 +15,7 @@
  */
 
 import * as crypto from 'crypto';
+import type Anthropic from '@anthropic-ai/sdk';
 import { getEventBus } from '../events/EventSystem';
 import { StateUpdateData, AppSessionState, TodoItem, PermissionLevelUpdateData } from '../events/types';
 import { logInfo } from '../util/log';
@@ -37,6 +38,7 @@ export interface PendingUserInput {
   silent?: boolean;
   type: 'inject' | 'command'; // inject=普通文本，command=以/开头的命令
   attachments?: InputImageAttachment[]; // 用户粘贴的图片附件
+  extraBlocks?: Anthropic.ContentBlockParam[]; // 静默系统通知携带的附加内容块（如后台 MCP 终态图片，不走用户 attachments）
   source?: InputSource; // 输入来源，缺省 'user'
 }
 

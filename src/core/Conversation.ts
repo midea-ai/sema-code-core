@@ -436,8 +436,10 @@ async function injectPendingInputsIntoToolResult(
       }
     }
 
-    // 处理文件引用
-    const fileRefResult = await processFileReferences(item.input, agentContext)
+    // 处理文件引用（静默系统通知不展开 @文件，避免外部工具输出意外触发本地文件读取）
+    const fileRefResult = item.silent
+      ? { systemReminders: [] as Anthropic.ContentBlockParam[], supplementaryInfo: [] }
+      : await processFileReferences(item.input, agentContext)
     if (fileRefResult.supplementaryInfo.length > 0) {
       getEventBus().emit('file:reference', {
         references: fileRefResult.supplementaryInfo,
@@ -460,6 +462,10 @@ async function injectPendingInputsIntoToolResult(
       })
       // 每张图前带一段原图路径说明（与正常轮次一致）
       lastResult.message.content.push(...toImageContentBlocks(attachments, imagePaths))
+      // 静默系统通知直传模型的附加内容块（如后台 MCP 归一化后的图片，不走用户 attachments）
+      if (item.extraBlocks?.length) {
+        lastResult.message.content.push(...item.extraBlocks)
+      }
     }
   }
 

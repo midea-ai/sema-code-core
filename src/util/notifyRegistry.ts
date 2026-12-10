@@ -1,5 +1,7 @@
-/** 通知回调：向某个会话推送一条消息；display 为 UI 气泡展示用的干净文本（缺省不展示或展示 msg，由注册方决定） */
-export type NotifyCallback = (msg: string, opts?: { display?: string }) => void
+import type Anthropic from '@anthropic-ai/sdk'
+
+/** 通知回调：向某个会话推送一条消息；display 为 UI 气泡展示用的干净文本（缺省不展示或展示 msg，由注册方决定）；extraBlocks 为系统通知直传模型的附加内容块（如后台 MCP 归一化后的图片，不进用户 attachments） */
+export type NotifyCallback = (msg: string, opts?: { display?: string; extraBlocks?: Anthropic.ContentBlockParam[] }) => void
 
 /**
  * 按 sessionId 注册/查询通知回调的注册表。

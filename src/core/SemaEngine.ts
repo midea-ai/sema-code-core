@@ -82,9 +82,9 @@ export class SemaEngine {
   ) {
     this.runtime = getStateManager().session(sessionId);
 
-    // 注入后台任务通知回调：完成后将通知注入本会话输入队列
-    getTaskManager().setNotifyCallback(sessionId, (msg: string) => {
-      this.processUserInput(msg, undefined, true)
+    // 注入后台任务通知回调：完成后将通知注入本会话输入队列（extraBlocks 直传模型，不走用户 attachments）
+    getTaskManager().setNotifyCallback(sessionId, (msg: string, opts?: { extraBlocks?: Anthropic.ContentBlockParam[] }) => {
+      this.processUserInput(msg, undefined, true, undefined, undefined, opts?.extraBlocks)
     })
 
     // 注入 Cron 定时任务通知回调：以用户输入形态展示（source='cron'，UI 据此加标签）
@@ -208,7 +208,14 @@ export class SemaEngine {
    * 处理用户输入
    * 如果当前正在处理中，将输入加入队列等待
    */
-  processUserInput(input: string, originalInput?: string, silent?: boolean, attachments?: InputImageAttachment[], source?: InputSource): void {
+  processUserInput(
+    input: string,
+    originalInput?: string,
+    silent?: boolean,
+    attachments?: InputImageAttachment[],
+    source?: InputSource,
+    extraBlocks?: Anthropic.ContentBlockParam[],
+  ): void {
     const mainAgentState = this.runtime.forAgent(MAIN_AGENT_ID);
     // inputId 同时作为该用户输入持久化消息的 uuid，UI 据此调用 fork
     const inputId = randomUUID()
@@ -231,7 +238,7 @@ export class SemaEngine {
 
     if (mainAgentState.getCurrentState() === 'processing') {
       const type: PendingUserInput['type'] = trimmedInput.startsWith('/') ? 'command' : 'inject'
-      this.runtime.addPendingUserInput({ inputId, input: trimmedInput, originalInput, silent, type, attachments, source })
+      this.runtime.addPendingUserInput({ inputId, input: trimmedInput, originalInput, silent, type, attachments, extraBlocks, source })
       // 用户已经接着发了新输入：当前轮的输入不再可撤销（新输入多半以它为前提，抽走它会让后一条失去上下文）。
       // 只认真实用户输入；定时任务、后台任务通知等自动来源不依赖当前输入，不关闭撤销窗口
       if (this.currentInputRetract && !silent && (source ?? 'user') === 'user') {
@@ -267,13 +274,13 @@ export class SemaEngine {
         goal,
       })
     }
-    this.startQuery([{ inputId, input: trimmedInput, originalInput, silent, attachments, source }]);
+    this.startQuery([{ inputId, input: trimmedInput, originalInput, silent, attachments, extraBlocks, source }]);
   }
 
   /**
    * 启动一次查询（构建上下文并调用 processQuery）
    */
-  private startQuery(inputs: Array<{ inputId: string; input: string; originalInput?: string; silent?: boolean; attachments?: InputImageAttachment[]; source?: InputSource }>): void {
+  private startQuery(inputs: Array<{ inputId: string; input: string; originalInput?: string; silent?: boolean; attachments?: InputImageAttachment[]; extraBlocks?: Anthropic.ContentBlockParam[]; source?: InputSource }>): void {
     const mainAgentState = this.runtime.forAgent(MAIN_AGENT_ID);
     mainAgentState.updateState('processing');
 
@@ -335,7 +342,7 @@ export class SemaEngine {
    * 处理查询逻辑
    */
   private async processQuery(
-    inputs: Array<{ inputId: string; input: string; originalInput?: string; silent?: boolean; attachments?: InputImageAttachment[]; source?: InputSource }>,
+    inputs: Array<{ inputId: string; input: string; originalInput?: string; silent?: boolean; attachments?: InputImageAttachment[]; extraBlocks?: Anthropic.ContentBlockParam[]; source?: InputSource }>,
     agentContext: AgentContext,
     agentMode: AgentMode
   ): Promise<void> {
@@ -421,7 +428,7 @@ export class SemaEngine {
       }
 
       // 处理命令，按输入分别收集 blocks（每条输入对应一条持久化消息）
-      const perInput: Array<{ inputId: string; blocks: Anthropic.ContentBlockParam[]; attachments?: InputImageAttachment[]; fileRefReminders: Anthropic.ContentBlockParam[]; source?: InputSource }> = [];
+      const perInput: Array<{ inputId: string; blocks: Anthropic.ContentBlockParam[]; attachments?: InputImageAttachment[]; extraBlocks?: Anthropic.ContentBlockParam[]; fileRefReminders: Anthropic.ContentBlockParam[]; source?: InputSource }> = [];
       // 文件引用补充信息：跨输入累加，循环后统一发一次 file:reference 事件
       const allSupplementaryInfo: FileReferenceInfo[] = [];
       // UserPromptSubmit hook 注入的上下文（按 inputId 挂到各自输入消息上）
@@ -467,14 +474,17 @@ export class SemaEngine {
           // 系统命令已处理（如 /compact, /clear），跳过
           continue;
         }
-        // 逐输入处理文件引用：@图片/文件 提醒挂到该输入自己的消息上（对齐 inputId）
-        const fileRef = await processFileReferences(commandResult.processedText, agentContext);
+        // 逐输入处理文件引用：@图片/文件 提醒挂到该输入自己的消息上（对齐 inputId）；
+        // 静默系统通知（后台任务完成等）不展开 @文件，避免外部工具输出意外触发本地文件读取
+        const fileRef = item.silent
+          ? { systemReminders: [] as Anthropic.ContentBlockParam[], supplementaryInfo: [] as FileReferenceInfo[] }
+          : await processFileReferences(commandResult.processedText, agentContext);
         allSupplementaryInfo.push(...fileRef.supplementaryInfo);
         // 复用已规范化的图片附件（与 input:processing 事件回吐的是同一份）
         const attachments = normalizedAttachments.get(item.inputId) ?? [];
-        // 文本块 / 图片附件 / 文件引用提醒 任一存在即生成一条持久化消息
-        if (commandResult.blocks.length > 0 || attachments.length > 0 || fileRef.systemReminders.length > 0) {
-          perInput.push({ inputId: item.inputId, blocks: commandResult.blocks, attachments, fileRefReminders: fileRef.systemReminders, source: item.source });
+        // 文本块 / 图片附件 / 附加内容块 / 文件引用提醒 任一存在即生成一条持久化消息
+        if (commandResult.blocks.length > 0 || attachments.length > 0 || (item.extraBlocks?.length ?? 0) > 0 || fileRef.systemReminders.length > 0) {
+          perInput.push({ inputId: item.inputId, blocks: commandResult.blocks, attachments, extraBlocks: item.extraBlocks, fileRefReminders: fileRef.systemReminders, source: item.source });
         }
       }
 
@@ -605,7 +615,8 @@ export class SemaEngine {
         const head = idx === 0
           ? [...turnLevelReminders, ...p.fileRefReminders, ...hookBlocks]
           : [...p.fileRefReminders, ...hookBlocks]
-        const blocks = [...head, ...textBlocks, ...imageBlocks]
+        const extraBlocks: Anthropic.ContentBlockParam[] = p.extraBlocks ?? []
+        const blocks = [...head, ...textBlocks, ...imageBlocks, ...extraBlocks]
         const msg = buildUserMsg(blocks)
         msg.uuid = p.inputId as UUID
         msg.checkpointSeq = checkpointSeq
@@ -673,6 +684,7 @@ export class SemaEngine {
           originalInput: item.originalInput,
           silent: item.silent,
           attachments: item.attachments,
+          extraBlocks: item.extraBlocks,
           source: item.source,
         }))
         const batch = takeNextBatch(pending)

@@ -245,8 +245,9 @@ function connect(call: grpc.ServerDuplexStream<any, any>): void {
         case 'deleteProjectHistory': manager.instance.deleteProjectHistory(payload.projectPath); break;
 
         // ── 后台任务（会话级，镜像 SemaSession 的 task API，需 session_id）──────────
-        case 'getTaskList':  ack(id, (requireSession(sessionId, action) as any).getTaskList()); return;
-        case 'stopTask':     ack(id, { ok: (requireSession(sessionId, action) as any).stopTask(payload.taskId) }); return;
+        case 'getTaskList':   ack(id, (requireSession(sessionId, action) as any).getTaskList()); return;
+        case 'getTaskOutput': ack(id, (requireSession(sessionId, action) as any).getTaskOutput(payload.taskId)); return;
+        case 'stopTask':      ack(id, { ok: (requireSession(sessionId, action) as any).stopTask(payload.taskId) }); return;
         // watchTask 流式：回调只活在本 sidecar 进程内、不跨 gRPC；
         // 每次 delta 合成会话级事件 task:watch:delta 上行（带 session_id），客户端按 taskId 过滤。
         case 'watchTask': {

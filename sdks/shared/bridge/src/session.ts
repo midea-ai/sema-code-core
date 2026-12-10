@@ -11,7 +11,7 @@ export const SESSION_EVENTS = [
   'message:text:chunk', 'message:thinking:chunk', 'message:complete',
   'tool:permission:request', 'tool:permission:auto',
   'tool:execution:complete', 'tool:execution:chunk', 'tool:execution:error',
-  'task:agent:start', 'task:agent:end', 'task:start', 'task:end', 'task:transfer',
+  'task:agent:start', 'task:agent:end', 'task:start', 'task:end', 'task:transfer', 'task:progress',
   'todos:update', 'topic:update', 'goal:update',
   'pick:option:request', 'plan:exit:request', 'plan:implement',
   'compact:exec',
@@ -32,7 +32,7 @@ export type EventPush = (event: string, data: any, sessionId: string) => void;
  * 配置页后台任务面板。JB 各面板连接独立，配置页那条连接没有 session，只能靠广播补齐。
  * （task:transfer 在 VSCode 里也走 onTaskStart，故与 task:start 同列。）
  */
-const TASK_BROADCAST_EVENTS = new Set(['task:start', 'task:transfer', 'task:end']);
+const TASK_BROADCAST_EVENTS = new Set(['task:start', 'task:transfer', 'task:end', 'task:progress']);
 
 /**
  * SessionBinder —— 把单个 SemaSession 的会话级事件桥接到 gRPC 流。

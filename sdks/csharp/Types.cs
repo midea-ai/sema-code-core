@@ -878,6 +878,7 @@ public record TaskListItem
     [JsonPropertyName("startTime")] public long StartTime { get; init; }
     [JsonPropertyName("pid")] public long? Pid { get; init; }
     [JsonPropertyName("agentType")] public string? AgentType { get; init; }
+    [JsonPropertyName("progress")] public string? Progress { get; init; }
     [JsonPropertyName("foreground")] public bool? Foreground { get; init; }
     [JsonPropertyName("endTime")] public long? EndTime { get; init; }
 }

@@ -5,5 +5,5 @@ package semacore.type;
 import java.util.List;
 import java.util.Map;
 
-public record TaskListItem(String taskId, String filepath, CronTaskStatus status, String type, String command, long startTime, Long pid, String agentType, Boolean foreground, Long endTime) {
+public record TaskListItem(String taskId, String filepath, CronTaskStatus status, String type, String command, long startTime, Long pid, String agentType, String progress, Boolean foreground, Long endTime) {
 }

@@ -822,6 +822,7 @@ class TaskListItem(TypedDict):
     startTime: int
     pid: NotRequired[int]
     agentType: NotRequired[str]
+    progress: NotRequired[str]
     foreground: NotRequired[bool]
     endTime: NotRequired[int]
 

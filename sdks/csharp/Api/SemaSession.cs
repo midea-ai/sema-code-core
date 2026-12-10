@@ -125,6 +125,12 @@ public sealed class SemaSession
     public async Task<List<TaskListItem>> GetTaskList()
         => Json.ToList<TaskListItem>(await Req("getTaskList", null).ConfigureAwait(false));
 
+    public async Task<string> GetTaskOutput(string taskId)
+    {
+        var el = await Req("getTaskOutput", Json.Obj(("taskId", taskId))).ConfigureAwait(false);
+        return el?.ValueKind == JsonValueKind.String ? (el.Value.GetString() ?? "") : "";
+    }
+
     /// <summary>停掉本会话全部后台子 agent；返回停掉数量。</summary>
     public async Task<int> StopAllTasks()
         => SemaJson.I32(await Req("stopAllTasks", null).ConfigureAwait(false), "count", 0);

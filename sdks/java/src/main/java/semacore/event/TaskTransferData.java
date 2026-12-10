@@ -5,5 +5,5 @@ package semacore.event;
 import java.util.List;
 import java.util.Map;
 
-public record TaskTransferData(String taskId, String command, String filepath, semacore.type.CronTaskStatus status, String type, Long pid, String agentType) {
+public record TaskTransferData(String taskId, String command, String filepath, semacore.type.CronTaskStatus status, String type, Long pid, String agentType, String progress) {
 }

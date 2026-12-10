@@ -266,6 +266,7 @@ public record TaskStartData
     [JsonPropertyName("type")] public string? Type { get; init; }
     [JsonPropertyName("pid")] public long? Pid { get; init; }
     [JsonPropertyName("agentType")] public string? AgentType { get; init; }
+    [JsonPropertyName("progress")] public string? Progress { get; init; }
 }
 
 public record TaskTransferData
@@ -277,6 +278,15 @@ public record TaskTransferData
     [JsonPropertyName("type")] public string? Type { get; init; }
     [JsonPropertyName("pid")] public long? Pid { get; init; }
     [JsonPropertyName("agentType")] public string? AgentType { get; init; }
+    [JsonPropertyName("progress")] public string? Progress { get; init; }
+}
+
+public record TaskProgressData
+{
+    [JsonPropertyName("taskId")] public string? TaskId { get; init; }
+    [JsonPropertyName("progress")] public string? Progress { get; init; }
+    [JsonPropertyName("current")] public double? Current { get; init; }
+    [JsonPropertyName("total")] public double? Total { get; init; }
 }
 
 public record TaskWatchDeltaData

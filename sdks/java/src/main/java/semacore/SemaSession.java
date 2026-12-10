@@ -172,6 +172,11 @@ public final class SemaSession {
         return callList("getTaskList", null, TaskListItem.class);
     }
 
+    public String getTaskOutput(String taskId) {
+        String out = call("getTaskOutput", Json.obj("taskId", taskId), String.class);
+        return out != null ? out : "";
+    }
+
     /** 停掉本会话全部后台子 agent；返回停掉数量。 */
     public int stopAllTasks() {
         return SemaJson.i32(req("stopAllTasks", null), "count", 0);

@@ -352,9 +352,10 @@ class TaskStartData(TypedDict):
     command: str
     filepath: str
     status: CronTaskStatus
-    type: Literal["RunShell", "SubAgent"]
+    type: Literal["RunShell", "SubAgent", "MCPTool"]
     pid: NotRequired[int]
     agentType: NotRequired[str]
+    progress: NotRequired[str]
 
 
 class TaskEndData(TypedDict):
@@ -365,6 +366,14 @@ class TaskEndData(TypedDict):
 
 # task:transfer 数据格式同 task:start
 TaskTransferData = TaskStartData
+
+
+class TaskProgressData(TypedDict):
+    """task:progress —— 后台任务覆盖式进度更新（后一条替换前一条）。"""
+    taskId: str
+    progress: str
+    current: NotRequired[int]
+    total: NotRequired[int]
 
 
 # ==================== quickchat / cron / 桥合成 ====================

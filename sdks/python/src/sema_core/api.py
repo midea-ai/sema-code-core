@@ -485,6 +485,10 @@ class SemaSession:
     async def get_task_list(self) -> "List[TaskListItem]":
         return _parse(await self._call("getTaskList", None))
 
+    async def get_task_output(self, task_id: str) -> str:
+        res = _parse(await self._call("getTaskOutput", {"taskId": task_id}))
+        return res if isinstance(res, str) else ""
+
     async def stop_task(self, task_id: str) -> bool:
         ack = _parse(await self._call("stopTask", {"taskId": task_id}))
         return bool((ack or {}).get("ok"))

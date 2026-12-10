@@ -35,7 +35,7 @@ type ToolOut = {
 export const PeekBgJob = {
   name: TOOL_NAME_PEEK_BG_JOB,
   description() {
-    return `Retrieve the output of a background task started by the ${TOOL_NAME_RUN_SHELL} tool with background=true. Use wait=true (default) to wait for completion, or wait=false to get the current snapshot immediately.`
+    return `Retrieve the output or latest progress of a background task (shell command started by ${TOOL_NAME_RUN_SHELL}, subagent, or long-running MCP tool). Use wait=true (default) to wait for completion, or wait=false to get the current snapshot immediately.`
   },
   isSafe() {
     return true
@@ -72,18 +72,20 @@ ${data.output}${note}`
     }
 
     // wait=false 或任务已完成，直接返回当前快照
-    // 已结束任务的 output 已被清空，getTaskOutput 会回退读取输出文件
+    // MCPTool 运行中展示最新进度文案（不与最终结果混在一起）；已结束任务的 output 已被清空，getTaskOutput 会回退读取输出文件
     if (!wait || record.status !== 'running') {
-      const output = truncateOutput(manager.getTaskOutput(job_id))
+      const output = record.type === 'MCPTool' && record.status === 'running'
+        ? (record.progress || '(running, no progress yet)')
+        : truncateOutput(manager.getTaskOutput(job_id))
       const data: ToolOut = { taskId: job_id, retrievalStatus: record.status, taskStatus: record.status, taskType: record.type, output }
       yield { type: 'result', data, resultForAssistant: this.genResultForAssistant(data) }
       return
     }
 
     // wait=true，等待任务完成
-    // SubAgent 任务无增量输出，只有 Bash 任务才流式推送
+    // 只有 RunShell 是流式增量输出，SubAgent 与 MCPTool 不走 watchTask delta 累加
     const isMainAgent = agentContext?.agentId === MAIN_AGENT_ID
-    const onChunk = (isMainAgent && record.type !== 'SubAgent') ? (delta: string) => {
+    const onChunk = (isMainAgent && record.type === 'RunShell') ? (delta: string) => {
       const chunkData: ToolExecutionChunkData = {
         agentId: agentContext.agentId,
         toolId: agentContext.currentToolUseID || '',
@@ -98,7 +100,9 @@ ${data.output}${note}`
     const abortSignal = agentContext?.abortController?.signal
     const finalRecord = await manager.waitForTask(job_id, wait_timeout, onChunk, abortSignal)
     const interrupted = abortSignal?.aborted ?? false
-    const output = truncateOutput(manager.getTaskOutput(job_id))
+    const output = finalRecord.type === 'MCPTool' && finalRecord.status === 'running'
+      ? (finalRecord.progress || '(running, no progress yet)')
+      : truncateOutput(manager.getTaskOutput(job_id))
     const retrievalStatus = interrupted ? 'not_ready' : (finalRecord.status === 'running' ? 'timeout' : 'completed')
     const data: ToolOut = { taskId: job_id, retrievalStatus, taskStatus: finalRecord.status, taskType: finalRecord.type, output, ...(interrupted ? { interrupted: true } : {}) }
     yield { type: 'result', data, resultForAssistant: this.genResultForAssistant(data) }

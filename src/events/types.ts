@@ -510,8 +510,20 @@ export interface TaskStartData {
   command: string;
   filepath: string;
   status: CronTaskStatus;
-  type: 'RunShell' | 'SubAgent';
+  type: 'RunShell' | 'SubAgent' | 'MCPTool';
   agentType?: string;           // SubAgent任务专用：代理类型（对应 agent_type）
+  progress?: string;            // MCPTool任务专用：转后台前已收到的最新进度文案
+}
+
+/**
+ * 后台任务进度更新事件数据（覆盖式语义，后一条替换前一条）
+ * 事件: `task:progress`
+ */
+export interface TaskProgressData {
+  taskId: string;
+  progress: string;             // 最新一条进度文案
+  current?: number;             // 可选：原始 progress 数值
+  total?: number;               // 可选：原始 total 数值
 }
 
 /**

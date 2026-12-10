@@ -2,8 +2,10 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import { spawn } from 'child_process'
+import type Anthropic from '@anthropic-ai/sdk'
 import { logInfo, logError, logWarn } from '../util/log'
 import { getEventBus } from '../events/EventSystem'
+import type { TaskProgressData } from '../events/types'
 import { TaskRecord, TaskListItem, TimeoutTransferContext } from '../types/task'
 import { MAX_OUTPUT_BYTES, TASK_OUTPUT_DIR, ensureTaskDir, getShellForSpawn, getDetachedSpawnOptions, killProcess } from '../util/process'
 import { SessionNotifyRegistry, NotifyCallback } from '../util/notifyRegistry'
@@ -64,6 +66,7 @@ function readHeadTail(file: string): string {
 export class TaskManager {
   private static MAX_FINISHED_TASKS = 50
   private static MAX_RUNNING_TASKS = 5
+  private static PROGRESS_THROTTLE_MS = 200
   private tasks = new Map<string, TaskRecord>()
   private watchers = new Map<string, Set<(delta: string) => void>>()
   /** 按 sessionId 注册的通知回调，后台任务完成时通知归属会话 */
@@ -97,6 +100,7 @@ export class TaskManager {
         type: t.type,
         command: t.command,
         agentType: t.agentType,
+        ...(t.progress !== undefined ? { progress: t.progress } : {}),
         foreground: t.foreground,
         startTime: t.startTime,
         endTime: t.endTime,
@@ -119,15 +123,20 @@ export class TaskManager {
     return count
   }
 
+  /** 当前会话是否还有空闲的后台任务名额 */
+  hasCapacity(sessionId?: string): boolean {
+    return this._countRunning(sessionId) < TaskManager.MAX_RUNNING_TASKS
+  }
+
   /**
-   * 获取任务输出：运行中任务返回内存缓存，已结束任务从输出文件读首尾
-   * 任务结束后内存中的 output 会被清空（已落盘），由此释放内存
+   * 获取任务输出：运行中任务返回内存缓存，已结束任务若有落盘文件则从文件读首尾
+   * 落盘类任务结束后内存中的 output 会被清空以释放内存；MCPTool 不落盘，保留在内存（上限 MAX_OUTPUT_BYTES）
    */
   getTaskOutput(taskId: string): string {
     const record = this.tasks.get(taskId)
     if (!record) return ''
     if (record.output) return record.output
-    return readHeadTail(record.filepath)
+    return record.filepath ? readHeadTail(record.filepath) : ''
   }
 
   /**
@@ -412,7 +421,7 @@ export class TaskManager {
       command: record.command,
       filepath: record.filepath,
       status: record.status,
-      type: record.type as 'RunShell' | 'SubAgent',
+      type: record.type,
       agentType: record.agentType,
     }, record.sessionId)
 
@@ -514,6 +523,115 @@ export class TaskManager {
   }
 
   /**
+   * 接管前台空闲超时的 MCP 工具调用，转为后台托管。
+   * 配额已满时返回 null（不中止已在执行的 MCP 调用，由调用方降级继续前台等待）。
+   * MCP 结果不落临时文件（避免中途停止留孤儿文件），结束时保留在内存供 getTaskOutput 读取。
+   */
+  takeoverMCPTask(opts: {
+    command: string
+    toolUseId: string
+    sessionId?: string
+    abortController: AbortController
+    progress?: string
+  }): { taskId: string; filepath: string } | null {
+    if (this._countRunning(opts.sessionId) >= TaskManager.MAX_RUNNING_TASKS) {
+      logWarn(`[TaskManager] takeoverMCPTask skipped: session ${opts.sessionId} reached MAX_RUNNING_TASKS (${TaskManager.MAX_RUNNING_TASKS})`)
+      return null
+    }
+    const taskId = crypto.randomBytes(4).toString('hex')
+    const filepath = ''
+
+    const record: TaskRecord = {
+      taskId,
+      sessionId: opts.sessionId,
+      type: 'MCPTool',
+      command: opts.command,
+      toolUseId: opts.toolUseId,
+      filepath,
+      status: 'running',
+      output: '',
+      ...(opts.progress !== undefined ? { progress: opts.progress } : {}),
+      _abortController: opts.abortController,
+      startTime: Date.now(),
+    }
+    this.tasks.set(taskId, record)
+
+    logInfo(`[TaskManager] takeoverMCPTask taskId=${taskId} command=${opts.command}`)
+    getEventBus().emit('task:start', {
+      taskId,
+      command: opts.command,
+      filepath,
+      status: record.status,
+      type: 'MCPTool',
+      ...(opts.progress !== undefined ? { progress: opts.progress } : {}),
+    }, record.sessionId)
+
+    return { taskId, filepath }
+  }
+
+  /**
+   * 覆盖更新后台 MCP 任务的最新进度文案，并经节流推送 task:progress 事件。
+   * 进度与最终结果严格分离，不写入 .output 文件。
+   */
+  updateTaskProgress(taskId: string, progress: string, current?: number, total?: number): void {
+    const record = this.tasks.get(taskId)
+    if (!record || record.status !== 'running') return
+
+    record.progress = progress
+    const payload: TaskProgressData = {
+      taskId,
+      progress,
+      ...(current !== undefined ? { current } : {}),
+      ...(total !== undefined ? { total } : {}),
+    }
+
+    if (!record._progressTimer) {
+      getEventBus().emit('task:progress', payload, record.sessionId)
+      record._progressTimer = setTimeout(() => {
+        record._progressTimer = undefined
+        const pending = record._pendingProgress
+        record._pendingProgress = undefined
+        if (pending && record.status === 'running') {
+          getEventBus().emit('task:progress', {
+            taskId,
+            progress: pending.progress,
+            ...(pending.current !== undefined ? { current: pending.current } : {}),
+            ...(pending.total !== undefined ? { total: pending.total } : {}),
+          } satisfies TaskProgressData, record.sessionId)
+        }
+      }, TaskManager.PROGRESS_THROTTLE_MS)
+      record._progressTimer.unref?.()
+    } else {
+      record._pendingProgress = { progress, current, total }
+    }
+  }
+
+  /**
+   * 完结后台 MCP 任务：写入干净的最终结果并触发 task:end 与会话通知。
+   * extraBlocks 为归一化后的附加内容块（如图片），仅随本次通知直传模型，不留在内存中。
+   */
+  finalizeMCPTask(
+    taskId: string,
+    exitCode: number,
+    outputText: string,
+    extraBlocks?: Anthropic.ContentBlockParam[],
+  ): void {
+    const record = this.tasks.get(taskId)
+    if (!record || record.status !== 'running') return
+    this._clearProgressTimer(record)
+    record.output = outputText
+    this._finishTask(record, exitCode, extraBlocks)
+  }
+
+  private _clearProgressTimer(record: TaskRecord): void {
+    if (record._progressTimer) {
+      clearTimeout(record._progressTimer)
+      record._progressTimer = undefined
+    }
+    record._pendingProgress = undefined
+  }
+
+  /**
    * 停止所有正在运行的任务（可按会话过滤）
    */
   stopAllTasks(sessionId?: string): number {
@@ -533,13 +651,14 @@ export class TaskManager {
    */
   stopTask(taskId: string): boolean {
     const record = this.tasks.get(taskId)
-    if (!record) return false
+    if (!record || record.status !== 'running') return false
 
     // 清理定时器
     if (record._pollTimer) {
       clearInterval(record._pollTimer)
       record._pollTimer = undefined
     }
+    this._clearProgressTimer(record)
 
     // kill 进程 / abort agent
     let killed = false
@@ -563,16 +682,14 @@ export class TaskManager {
     record.endTime = Date.now()
     logInfo(`[TaskManager] stopTask taskId=${taskId} pid=${record.pid}`)
 
-    // 前台 SubAgent 不发 task:end / 不 notify（结果由 Agent.ts yield 返回）
+    // 前台 SubAgent 不发 task:end / 不 notify（结果由 Agent.ts yield 返回）；
+    // 后台任务被手动停止（stopTask / disposeSession）只发 task:end，不再反向 _notify 唤醒主对话，与 RunShell / MCPTool 保持一致
     if (!record.foreground) {
       getEventBus().emit('task:end', {
         taskId,
         status: 'killed',
         summary: this._formatTaskSummary(record, 'killed'),
       }, record.sessionId)
-      if (record.type === 'SubAgent') {
-        this._notify(record)
-      }
     }
 
     // 输出已落盘到 filepath，清空内存缓存释放内存
@@ -663,6 +780,7 @@ export class TaskManager {
           clearInterval(record._pollTimer)
           record._pollTimer = undefined
         }
+        this._clearProgressTimer(record)
         let killed = false
         if (record._process) {
           killed = killProcess(record._process)
@@ -711,8 +829,9 @@ export class TaskManager {
     return `${record.type} "${cmd}" ${status}`
   }
 
-  private _finishTask(record: TaskRecord, exitCode: number) {
+  private _finishTask(record: TaskRecord, exitCode: number, extraBlocks?: Anthropic.ContentBlockParam[]) {
     if (record.status !== 'running') return
+    this._clearProgressTimer(record)
 
     record.status = exitCode === 0 ? 'completed' : 'failed'
     record.exitCode = exitCode
@@ -729,10 +848,15 @@ export class TaskManager {
         status: record.status,
         summary: this._formatTaskSummary(record, record.status),
       }, record.sessionId)
-      this._notify(record)
+      this._notify(record, extraBlocks)
     }
-    // 输出已落盘到 filepath，清空内存缓存释放内存（后续读取走 getTaskOutput → 文件）
-    record.output = ''
+    // 已落盘的任务清空内存缓存释放内存（后续读取走 getTaskOutput → 文件）；
+    // 不落盘的任务（如 MCPTool）保留内存副本供 getTaskOutput 读取，按 MAX_OUTPUT_BYTES 限幅并随 _pruneFinishedTasks 淘汰
+    if (record.filepath) {
+      record.output = ''
+    } else if (record.output.length > MAX_OUTPUT_BYTES) {
+      record.output = record.output.slice(0, MAX_OUTPUT_BYTES)
+    }
     this._pruneFinishedTasks(record.sessionId)
   }
 
@@ -751,7 +875,7 @@ export class TaskManager {
     }
   }
 
-  private _notify(record: TaskRecord) {
+  private _notify(record: TaskRecord, extraBlocks?: Anthropic.ContentBlockParam[]) {
     const cb = record.sessionId ? this.notifyRegistry.get(record.sessionId) : undefined
     if (!cb) return
     let msg: string
@@ -763,13 +887,18 @@ export class TaskManager {
 - summary: Agent "${record.command}" ${record.status}${usageLine}
 - result:
 ${record.output}`
+    } else if (record.type === 'MCPTool') {
+      msg = `[task-notification] task_id=${record.taskId} tool_use_id=${record.toolUseId} status=${record.status}
+- summary: MCP tool "${record.command}" ${record.status}
+- result:
+${record.output || '(no content)'}`
     } else {
       msg = `[task-notification] task_id=${record.taskId} tool_use_id=${record.toolUseId} status=${record.status}
 - summary: Background shell command ${record.status} (exit code ${record.exitCode ?? 'N/A'})
 - output_file: ${record.filepath}
 To retrieve the result, read the output file: ${record.filepath}`
     }
-    cb(msg)
+    cb(msg, extraBlocks?.length ? { extraBlocks } : undefined)
   }
 }
 

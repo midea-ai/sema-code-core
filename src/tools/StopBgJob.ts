@@ -19,7 +19,7 @@ type ToolOut = {
 export const StopBgJob = {
   name: TOOL_NAME_STOP_BG_JOB,
   description() {
-    return `Stop a running background task started by the ${TOOL_NAME_RUN_SHELL} tool with background=true.`
+    return `Stop a running background task (shell command started by ${TOOL_NAME_RUN_SHELL}, subagent, or long-running MCP tool).`
   },
   isSafe() {
     return false

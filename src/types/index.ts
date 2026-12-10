@@ -247,6 +247,7 @@ export type {
 
 // 导出 Task 相关类型
 export type {
+  BackgroundTaskType,
   TaskListItem
 } from './task';
 

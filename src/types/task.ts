@@ -2,13 +2,16 @@ import { type ChildProcess } from 'child_process'
 
 export type CronTaskStatus = 'running' | 'completed' | 'failed' | 'killed'
 
+export type BackgroundTaskType = 'RunShell' | 'SubAgent' | 'MCPTool'
+
 /**
  * 后台任务记录
  *
- * 有两种来源：
+ * 有四种来源：
  * 1. background=true：run_shell 工具直接通过 spawnRunShellTask() 创建独立子进程
  * 2. 命令执行超时：PersistentShell 将旧 shell 移交给 takeoverTask()，继续轮询其临时文件
  * 3. 异步Agent
+ * 4. MCP 工具空闲超时转后台：MCPToolAdapter 将在途调用移交给 takeoverMCPTask()
  */
 export interface TaskRecord {
   /** 任务唯一 ID（随机 4 字节 hex） */
@@ -17,9 +20,9 @@ export interface TaskRecord {
   sessionId?: string
   /** 进程 ID，用于确认进程是否已终止 */
   pid?: number
-  /** 任务类型，RunShell SubAgent */
-  type: 'RunShell' | 'SubAgent'
-  /** shell命令字符串 或 agent标题 */
+  /** 任务类型：RunShell / SubAgent / MCPTool */
+  type: BackgroundTaskType
+  /** shell命令字符串、agent标题 或 MCP 调用摘要 */
   command: string
   /** 触发该任务的 tool_use_id，用于通知回调关联原始请求 */
   toolUseId: string
@@ -37,8 +40,13 @@ export interface TaskRecord {
   _shellProcess?: ChildProcess
   /** takeoverTask 轮询旧 shell 临时文件的定时器 */
   _pollTimer?: ReturnType<typeof setInterval>
-  /** Agent 任务专用：独立的 AbortController，用于停止后台 agent */
+  /** Agent / MCP 任务专用：独立的 AbortController，用于停止后台任务 */
   _abortController?: AbortController
+  /** MCP 任务专用：最新一条进度文案（覆盖式更新，不累加，不混入最终结果） */
+  progress?: string
+  /** MCP 任务专用：task:progress 尾节流定时器与待发载荷 */
+  _progressTimer?: ReturnType<typeof setTimeout>
+  _pendingProgress?: { progress: string; current?: number; total?: number }
   /** 是否为前台任务（前台 Agent 注册时为 true，转后台时改为 false） */
   foreground?: boolean
   /** 前台转后台的 resolve 回调，调用后 Promise.race 立刻返回 */
@@ -89,9 +97,10 @@ export interface TaskListItem {
   pid?: number
   filepath: string
   status: CronTaskStatus
-  type: string
+  type: BackgroundTaskType
   command: string
   agentType?: string
+  progress?: string
   foreground?: boolean
   startTime: number
   endTime?: number

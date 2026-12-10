@@ -98,6 +98,7 @@ export class SemaSession {
 
   // ==================== 后台任务（仅本会话）====================
   getTaskList = (): TaskListItem[] => getTaskManager().getTaskList(this.sessionId);
+  getTaskOutput = (taskId: string): string => getTaskManager().getTaskOutput(taskId);
   watchTask = (taskId: string, onDelta: (delta: string) => void): () => void =>
     getTaskManager().watchTask(taskId, onDelta);
   stopTask = (taskId: string): boolean => getTaskManager().stopTask(taskId);

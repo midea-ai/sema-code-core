@@ -166,7 +166,7 @@ export class SessionManager extends EventEmitter {
   private async writeSnapshot(snapshot: SessionSnapshot) {
     // 快照只被本服务读取，紧凑写：带缩进的格式化会多花约两成序列化时间和一成体积。
     // 写盘走异步：序列化后的 JSON 交给 libuv 线程池，同步占用只剩序列化本身
-    await writeJsonAtomicAsync(this.transcriptPath(snapshot.sessionId), { ...snapshot, blocks: stripImageData(snapshot.blocks), quickchats: undefined, mainModel: undefined }, false);
+    await writeJsonAtomicAsync(this.transcriptPath(snapshot.sessionId), { ...snapshot, blocks: stripImageData(snapshot.blocks), quickchats: undefined, mainModel: undefined, bgTasks: undefined }, false);
   }
 
   private loadRuntime(id: string): Runtime {
@@ -180,9 +180,10 @@ export class SessionManager extends EventEmitter {
       if (fs.existsSync(file)) snapshot = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch { /* 损坏则重建 */ }
     if (!snapshot) snapshot = createSnapshot({ sessionId: id, workingDir: rec.workingDir, agentMode: rec.agentMode, permissionLevel: rec.permissionLevel });
-    // 快问记录与会话级主模型不持久化：旧版/外部写进文件的加载时丢弃，服务重启后所有会话默认跟随全局主模型
+    // 快问记录、会话级主模型与运行中后台任务不持久化：旧版/外部写进文件的加载时丢弃
     snapshot.quickchats = undefined;
     snapshot.mainModel = undefined;
+    snapshot.bgTasks = undefined;
     // 归一化旧快照：遗留的排队输入从未被处理（队列随进程消失，也不在 core 历史里），
     // 移除以免错切轮次、卡住分支或提供无效回退锚点
     if (snapshot.blocks.some(b => b.kind === 'user' && b.queued)) {
@@ -198,7 +199,7 @@ export class SessionManager extends EventEmitter {
     // 服务端重启后：上次若停在 processing，标为中断（并补一次落盘，磁盘上的状态别停在 processing）
     const interrupted = snapshot.state === 'processing';
     if (interrupted) {
-      applyEvent(snapshot, 'session:interrupted', { agentId: 'main', content: '服务已重启，本轮已中断' }, snapshot.seq + 1);
+      applyEvent(snapshot, 'session:interrupted', { agentId: 'main', content: '服务已重启，本轮已中断', workerExited: true }, snapshot.seq + 1);
       applyEvent(snapshot, 'state:update', { state: 'idle' }, snapshot.seq + 1);
     }
     snapshot.workingDir = rec.workingDir;
@@ -510,7 +511,7 @@ export class SessionManager extends EventEmitter {
       const rt = this.runtimes.get(sid);
       if (!rt) continue;
       if (rt.snapshot.state === 'processing' || pendingBlocks(rt.snapshot).length) {
-        this.onEvent(sid, 'session:interrupted', { agentId: 'main', content: `core 进程已退出（code ${code}）` });
+        this.onEvent(sid, 'session:interrupted', { agentId: 'main', content: `core 进程已退出（code ${code}）`, workerExited: true });
         this.onEvent(sid, 'state:update', { state: 'idle' });
       }
     }
@@ -816,9 +817,7 @@ export class SessionManager extends EventEmitter {
     }
     if (action === 'session.toggleMcp' || action === 'session.updateMcpUseTools') this.refreshMcpElsewhere(w);
     if (action === 'session.toggleHook') this.refreshHooksElsewhere(w);
-    if (action === 'session.interrupt') {
-      await this.pool.request(w, 'session.stopAllTasks', sid, {}).catch(() => null);
-    }
+    // session.interrupt 仅中止当前主对话回合与前台子代理，不再补发 session.stopAllTasks 误杀运行中的后台任务（Shell / SubAgent / MCP）
     if (action === 'session.fork' && result?.ok !== false) {
       // 原地回退：截断该用户消息及其后的块
       const uuid = payload.messageUuid;
@@ -915,6 +914,7 @@ export class SessionManager extends EventEmitter {
         streamingId: undefined,
         historyLoaded: true,
         quickchats: undefined,
+        bgTasks: undefined,
       };
       const targetRt: Runtime = { snapshot, buffer: [], bufferBytes: 0, subscribers: new Set(), savedAt: Date.now() };
       this.runtimes.set(record.id, targetRt);

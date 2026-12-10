@@ -19,6 +19,7 @@ import { FileRefChip, refPaths, refStatPath, splitFileRefs, type RefSegment } fr
 import { primeStat, usePathStats } from './fileRefs';
 import { PasteChip, PASTE_CHIP_HEIGHT, PASTE_SAVE_FAILED, isLongPaste, makePastePreview } from './pasteAttachment';
 import { GoalBar } from './GoalBar';
+import { BgTasksBar } from './BgTasksBar';
 
 const MODES: AgentMode[] = ['Agent', 'Plan', 'Design'];
 const LEVELS = PERMISSION_LEVELS;
@@ -394,9 +395,19 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
           </div>
         )}
         {pending > 0 && <div className="mb-1.5 text-xs text-warn px-1">{t('chat.waitingPermission')}</div>}
-        {/* 长期目标状态条：有目标即显示（含暂停 / 完成 / 中止，便于恢复或清除），压在输入框顶部后面 */}
-        {/* 目标完成后状态条不再展示（无操作、无新信息），记录仍在右栏目标标签与 /goal 覆盖链路里 */}
-        {sessionId && snap?.goal && snap.goal.status !== 'completed' && <GoalBar sessionId={sessionId} goal={snap.goal} />}
+        {/* 输入框顶部状态托槽：长期目标与运行中后台任务共用，无内容时不渲染；两者并存时紧凑上下堆叠 */}
+        {(() => {
+          const showGoal = !!(sessionId && snap?.goal && snap.goal.status !== 'completed');
+          const bgTasks = sessionId ? (snap?.bgTasks || []) : [];
+          const showBg = bgTasks.length > 0;
+          if (!showGoal && !showBg) return null;
+          return (
+            <div className="mx-3 rounded-t-xl bg-black/[0.035] pt-1 pb-3.5 -mb-3 divide-y divide-black/[0.06]">
+              {showGoal && <GoalBar sessionId={sessionId!} goal={snap!.goal!} />}
+              {showBg && <BgTasksBar sessionId={sessionId!} tasks={bgTasks} />}
+            </div>
+          );
+        })()}
         <div
           onDragOver={e => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
           onDrop={e => { e.preventDefault(); setDragOver(false); addFiles(e.dataTransfer.files); }}

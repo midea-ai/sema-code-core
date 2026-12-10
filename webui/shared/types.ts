@@ -421,6 +421,8 @@ export interface AgentBlock extends BlockBase {
   agentType: string;
   title: string;
   instructions: string;
+  /** 是否在后台独立运行（background=true 或已转后台）：主对话中断/转 idle 时不作废其未决权限卡 */
+  background?: boolean;
   status: 'running' | 'completed' | 'failed' | 'interrupted';
   result?: string;
   blocks: Block[];
@@ -555,6 +557,19 @@ export type Block =
 
 // ==================== 会话快照 ====================
 
+/** 后台任务类型（与 sema-core TaskRecord.type 同构） */
+export type BgTaskType = 'RunShell' | 'SubAgent' | 'MCPTool';
+
+/** 运行中的后台任务条目（仅服务端/前端内存态，不落盘，由 task:start / task:transfer / task:progress / task:end 维护） */
+export interface BgTaskItem {
+  taskId: string;
+  type: BgTaskType;
+  command: string;
+  agentType?: string;
+  progress?: string;
+  startTime: number;
+}
+
 export interface SessionSnapshot {
   sessionId: string;
   workingDir: string;
@@ -582,6 +597,8 @@ export interface SessionSnapshot {
   predictedInput?: string;
   /** 长期目标（/goal）：session:ready 回填，goal:update 同步；null / 缺省表示无目标 */
   goal?: GoalState | null;
+  /** 当前运行中的后台任务列表（仅本次服务运行期内存态，不落盘） */
+  bgTasks?: BgTaskItem[];
   /** 分页信息：只有 GET snapshot 的分页结果带；缺省 = blocks 已是全部（分支返回、预览 mock、旧快照） */
   page?: SnapshotPage;
 }

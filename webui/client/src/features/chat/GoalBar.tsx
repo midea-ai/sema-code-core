@@ -18,7 +18,7 @@ export function GoalBar({ sessionId, goal }: { sessionId: string; goal: GoalStat
   const resumable = goal.status === 'paused' || goal.status === 'blocked';
 
   return (
-    <div className="mx-3 rounded-t-xl bg-black/[0.035] px-3 pt-1.5 pb-4 -mb-3 flex items-center gap-1 text-xs">
+    <div className="px-3 py-0.5 flex items-center gap-1 text-xs">
       {/* 文字区点击打开右栏编辑，悬浮不变色、不出 title 提示，目标全文在右栏看 */}
       <button onClick={() => openGoalTab(sessionId)}
         className="flex-1 min-w-0 h-6 flex items-center gap-1.5 text-left px-1 -ml-1">

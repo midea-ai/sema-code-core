@@ -5,7 +5,7 @@
  * 约定：所有更新返回新的对象/数组（不原地改旧引用），便于前端按引用做渲染优化。
  */
 import type {
-  AgentBlock, Block, FileChange, ImageAttachmentMeta, NoticeBlock, PermissionBlock, ReviewTurn, SessionSnapshot, SnapshotPage, ToolBlock,
+  AgentBlock, BgTaskItem, BgTaskType, Block, FileChange, ImageAttachmentMeta, NoticeBlock, PermissionBlock, ReviewTurn, SessionSnapshot, SnapshotPage, ToolBlock,
 } from './types';
 import { CRON_TOOLS, FILE_EDIT_TOOLS, MAIN_AGENT_ID } from './protocol';
 import { parsePasteInput } from './paste';
@@ -164,17 +164,59 @@ function closeStreaming(snap: SessionSnapshot) {
   snap.streamingId = undefined;
 }
 
-/** 中断/结束时把未决交互卡片作废 */
-function voidPending(snap: SessionSnapshot) {
-  const now = Date.now();
-  const mark = (blocks: Block[]): Block[] => blocks.map(b => {
+/** 将块列表内未决交互卡片作废；skipRunningBgAgents=true 时跳过仍在运行的后台子代理（避免主对话中断/转 idle 卡死后台子代理） */
+function markPendingVoided(blocks: Block[], now: number, skipRunningBgAgents: boolean): Block[] {
+  return blocks.map(b => {
     if (b.kind === 'permission' && !b.resolved) return { ...b, resolved: '__interrupted', resolvedTs: now };
     if (b.kind === 'pick' && !b.answered) return { ...b, answered: true, resolved: null, resolvedTs: now };
     if (b.kind === 'plan-exit' && !b.resolved) return { ...b, resolved: '__interrupted', resolvedTs: now };
-    if (b.kind === 'agent') return { ...b, blocks: mark(b.blocks) };
+    if (b.kind === 'agent') {
+      if (skipRunningBgAgents && b.background && b.status === 'running') return b;
+      return { ...b, blocks: markPendingVoided(b.blocks, now, skipRunningBgAgents) };
+    }
     return b;
   });
-  snap.blocks = mark(snap.blocks);
+}
+
+/** 中断/结束时把未决交互卡片作废；allAgents=true 仅用于服务重启/worker 退出等全部进程已死场景 */
+function voidPending(snap: SessionSnapshot, allAgents = false) {
+  snap.blocks = markPendingVoided(snap.blocks, Date.now(), !allAgents);
+}
+
+function normalizeBgTaskType(raw: unknown): BgTaskType {
+  if (raw === 'SubAgent' || raw === 'MCPTool') return raw;
+  return 'RunShell';
+}
+
+function upsertBgTask(snap: SessionSnapshot, data: any, now: number) {
+  const taskId = String(data?.taskId || '');
+  if (!taskId) return;
+  const list = snap.bgTasks || [];
+  const existing = list.find(t => t.taskId === taskId);
+  const item: BgTaskItem = {
+    taskId,
+    type: normalizeBgTaskType(data?.type ?? existing?.type),
+    command: String(data?.command ?? existing?.command ?? ''),
+    ...(data?.agentType || existing?.agentType ? { agentType: String(data?.agentType ?? existing?.agentType) } : {}),
+    ...(data?.progress !== undefined ? { progress: String(data.progress) } : existing?.progress !== undefined ? { progress: existing.progress } : {}),
+    startTime: typeof data?.startTime === 'number' ? data.startTime : (existing?.startTime ?? now),
+  };
+  snap.bgTasks = existing
+    ? list.map(t => t.taskId === taskId ? item : t)
+    : [...list, item];
+}
+
+function updateBgTaskProgress(snap: SessionSnapshot, data: any) {
+  const taskId = String(data?.taskId || '');
+  if (!taskId || !snap.bgTasks?.length) return;
+  if (!snap.bgTasks.some(t => t.taskId === taskId)) return;
+  snap.bgTasks = snap.bgTasks.map(t => t.taskId === taskId ? { ...t, progress: String(data?.progress ?? '') } : t);
+}
+
+function removeBgTask(snap: SessionSnapshot, taskId: string) {
+  if (!taskId || !snap.bgTasks?.length) return;
+  const next = snap.bgTasks.filter(t => t.taskId !== taskId);
+  snap.bgTasks = next.length > 0 ? next : undefined;
 }
 
 /**
@@ -442,22 +484,42 @@ export function applyEvent(snap: SessionSnapshot, event: string, data: any, seq:
     case 'task:agent:start': {
       pushBlock(snap, {
         kind: 'agent', id: String(data?.taskId), ts: now, agentType: data?.agent_type || '', title: data?.title || '',
-        instructions: data?.instructions || '', status: 'running', blocks: [],
+        instructions: data?.instructions || '', ...(data?.background ? { background: true } : {}), status: 'running', blocks: [],
       });
       break;
     }
 
     case 'task:agent:end': {
       const taskId = String(data?.taskId);
-      updateBlock(snap, b => b.kind === 'agent' && b.id === taskId, b => ({ ...b, status: data?.status || 'completed', result: data?.content } as Block));
+      updateBlock(snap, b => b.kind === 'agent' && b.id === taskId, b => {
+        const ab = b as AgentBlock;
+        return { ...ab, status: data?.status || 'completed', result: data?.content, blocks: markPendingVoided(ab.blocks, now, false) };
+      });
       break;
     }
 
-    case 'task:start':
-    case 'task:transfer':
-      // 启动/转后台不提示：工具行已显示该命令，只保留结束通知
+    case 'task:start': {
+      upsertBgTask(snap, data, now);
       break;
+    }
+
+    case 'task:transfer': {
+      // 前台子代理转为后台：同步标记对应 AgentBlock，并登记到运行中后台任务列表
+      if (data?.taskId) {
+        const taskId = String(data.taskId);
+        updateBlock(snap, b => b.kind === 'agent' && b.id === taskId, b => ({ ...b, background: true } as Block));
+        upsertBgTask(snap, data, now);
+      }
+      break;
+    }
+
+    case 'task:progress': {
+      updateBgTaskProgress(snap, data);
+      break;
+    }
+
     case 'task:end': {
+      if (data?.taskId) removeBgTask(snap, String(data.taskId));
       // 渲染成工具行同款的一行并可并入工具组，文案由前端按 taskStatus 翻译
       const taskStatus = data?.status === 'failed' ? 'failed' : data?.status === 'killed' ? 'killed' : 'completed';
       pushBlock(snap, { kind: 'notice', id: `notice:${seq}`, ts: Date.now(), noticeType: 'bg-task', level: taskStatus === 'failed' ? 'warn' : 'info', text: String(data?.summary || ''), taskStatus });
@@ -535,10 +597,15 @@ export function applyEvent(snap: SessionSnapshot, event: string, data: any, seq:
     case 'session:interrupted': {
       const agentId = data?.agentId || MAIN_AGENT_ID;
       if (agentId !== MAIN_AGENT_ID) {
-        updateBlock(snap, b => b.kind === 'agent' && b.id === agentId, b => ({ ...b, status: 'interrupted', result: data?.content } as Block));
+        updateBlock(snap, b => b.kind === 'agent' && b.id === agentId, b => {
+          const ab = b as AgentBlock;
+          return { ...ab, status: 'interrupted', result: data?.content, blocks: markPendingVoided(ab.blocks, now, false) };
+        });
       } else {
         closeStreaming(snap);
-        voidPending(snap);
+        const workerExited = data?.workerExited === true;
+        voidPending(snap, workerExited);
+        if (workerExited) snap.bgTasks = undefined;
         snap.predictedInput = undefined;
         notice(snap, seq, 'interrupted', 'warn', data?.content || '已中断');
       }
@@ -552,6 +619,7 @@ export function applyEvent(snap: SessionSnapshot, event: string, data: any, seq:
       snap.streamingId = undefined;
       snap.predictedInput = undefined;
       snap.goal = null;
+      snap.bgTasks = undefined;
       notice(snap, seq, 'cleared', 'info', '会话已清空');
       break;
 

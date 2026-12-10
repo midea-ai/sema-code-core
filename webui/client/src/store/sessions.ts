@@ -50,6 +50,10 @@ interface SessionsState {
   /** 快问面板提问：与主输入框输入「/quickchat 问题」同一条发送链路，仅代拼前缀、不动聊天草稿 */
   sendQuickchat(sessionId: string, question: string): Promise<void>;
   interrupt(sessionId: string): Promise<void>;
+  /** 后台任务操作：拉取输出快照 / 停止单个 / 全部停止（状态变化经 task:end 回到快照） */
+  getTaskOutput(sessionId: string, taskId: string): Promise<string>;
+  stopTask(sessionId: string, taskId: string): Promise<boolean>;
+  stopAllTasks(sessionId: string): Promise<number>;
   /** 长期目标操作：不走输入队列、立即生效（设定目标仍是普通输入 /goal <文本>）；状态随 goal:update 事件回到快照 */
   goalAction(sessionId: string, action: 'pause' | 'clear' | 'resume'): Promise<void>;
   updateGoal(sessionId: string, text: string): Promise<void>;
@@ -324,6 +328,12 @@ export const useSessions = create<SessionsState>((set, get) => ({
     await wsClient.request('session.processUserInput', sessionId, { input: `/quickchat ${question}` });
   },
   async interrupt(sessionId) { await wsClient.request('session.interrupt', sessionId, {}); },
+  async getTaskOutput(sessionId, taskId) {
+    const out = await wsClient.request<string>('session.getTaskOutput', sessionId, { taskId });
+    return typeof out === 'string' ? out : '';
+  },
+  async stopTask(sessionId, taskId) { return !!(await wsClient.request<boolean>('session.stopTask', sessionId, { taskId })); },
+  async stopAllTasks(sessionId) { return Number(await wsClient.request<number>('session.stopAllTasks', sessionId, {})) || 0; },
   async goalAction(sessionId, action) {
     const map = { pause: 'session.pauseGoal', clear: 'session.clearGoal', resume: 'session.resumeGoal' } as const;
     await wsClient.request(map[action], sessionId, {});

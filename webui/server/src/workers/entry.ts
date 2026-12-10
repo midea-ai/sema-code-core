@@ -297,6 +297,7 @@ async function handle(action: string, sessionId: string | undefined, payload: an
     case 'session.revertFileChanges': return s.revertFileChanges(p.filePaths);
     case 'session.branch': return s.branch(p.beforeMessageUuid);
     case 'session.getTaskList': return s.getTaskList();
+    case 'session.getTaskOutput': return s.getTaskOutput(p.taskId);
     case 'session.stopTask': return s.stopTask(p.taskId);
     case 'session.stopAllTasks': return s.stopAllTasks();
     case 'session.getGoal': return s.getGoal();

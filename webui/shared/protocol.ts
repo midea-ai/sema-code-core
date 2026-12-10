@@ -10,7 +10,7 @@ export const SESSION_EVENTS = [
   'message:text:chunk', 'message:thinking:chunk', 'message:complete',
   'tool:permission:request', 'tool:permission:auto',
   'tool:execution:complete', 'tool:execution:chunk', 'tool:execution:error',
-  'task:agent:start', 'task:agent:end', 'task:start', 'task:end', 'task:transfer',
+  'task:agent:start', 'task:agent:end', 'task:start', 'task:end', 'task:transfer', 'task:progress',
   'todos:update', 'topic:update',
   'pick:option:request', 'plan:exit:request', 'plan:implement',
   'compact:exec', 'compact:micro',
@@ -99,6 +99,11 @@ export const SESSION_ACTIONS = [
   'session.deleteCronTask',
   'session.enableCronTask',
   'session.disableCronTask',
+  // 后台任务：列表 / 输出快照 / 停止单个 / 全部停止
+  'session.getTaskList',
+  'session.getTaskOutput',
+  'session.stopTask',
+  'session.stopAllTasks',
   // 长期目标：设定走 /goal <文本> 输入，以下不排队、立即生效
   'session.getGoal',
   'session.updateGoal',

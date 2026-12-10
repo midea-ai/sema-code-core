@@ -110,12 +110,15 @@ export class SemaSession {
    */
   dispose = (): void => {
     logInfo(`关闭会话: ${this.sessionId}`);
-    this.engine.dispose();
-    getTaskManager().disposeSession(this.sessionId);
-    PersistentShell.disposeSession(this.sessionId);
-    getStateManager().removeSession(this.sessionId);
-    getModelManager().clearSessionModelOverride(this.sessionId);
-    getCheckpointManager().forgetSession(this.sessionId);
-    this.bus.dispose();
+    try {
+      this.engine.dispose();
+    } finally {
+      try { getTaskManager().disposeSession(this.sessionId); } catch { /* ignore */ }
+      try { PersistentShell.disposeSession(this.sessionId); } catch { /* ignore */ }
+      getStateManager().removeSession(this.sessionId);
+      getModelManager().clearSessionModelOverride(this.sessionId);
+      getCheckpointManager().forgetSession(this.sessionId);
+      this.bus.dispose();
+    }
   };
 }

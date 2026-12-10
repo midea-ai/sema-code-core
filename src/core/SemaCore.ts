@@ -31,7 +31,7 @@ import { getConfManager } from '../manager/ConfManager';
 import { getModelManager } from '../manager/ModelManager';
 import { getAllBuiltinToolInfos } from '../tools/base/tools';
 import { inferAdapter } from '../util/adapter';
-import { deleteProjectHistory, deleteSessionHistory } from '../util/history';
+import { closeAllHistories, deleteProjectHistory, deleteSessionHistory } from '../util/history';
 import { getEventBus } from '../events/EventSystem';
 import { ProcessEvent } from '../events/types';
 import { logInfo } from '../util/log';
@@ -233,8 +233,9 @@ export class SemaCore {
     this.procListeners.forEach(({ event, fn }) => getEventBus().off(event, fn as any));
     this.procListeners = [];
 
-    // 关闭所有会话（会话 dispose 已各自关掉自己的 shell，这里兜底清掉没走会话 dispose 的残留）
+    // 关闭所有会话（会话 dispose 已各自关掉自己的 shell 与历史句柄，这里兜底清掉没走会话 dispose 的残留）
     getSessionPool().disposeAll();
+    closeAllHistories();
     PersistentShell.disposeAll();
 
     // 使用统计：同步落盘并摘除监听（放在会话关闭之后，收尾期间的工具事件也能计入）

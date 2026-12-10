@@ -22,7 +22,7 @@ interface InstallFile { source: string; target: string }
 interface Rewrite { version: 1; sessionId: string; files: InstallFile[]; cleanup: string[] }
 
 /** Fault injection at persistence boundaries; unused in production. */
-export const __historyTestHooks: { afterStep?: (step: string) => void; beforeLockReclaim?: (file: string) => void } = {};
+export const __historyTestHooks: { afterStep?: (step: string) => void } = {};
 const step = (name: string) => __historyTestHooks.afterStep?.(name);
 const corrupt = (message: string): never => { throw new SemaError('HISTORY_CORRUPT', message); };
 
@@ -147,91 +147,10 @@ function atomicJson(plain: string, data: unknown): void {
   } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
 }
 
-function readOrNull(file: string): string | null {
-  try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
-}
-
-/** 锁内容里的属主还在：读不出内容（空文件、写了一半）或 pid 非法都算已退出 */
-function lockOwnerAlive(raw: string | null): boolean {
-  if (raw === null) return false;
-  let pid: unknown;
-  try { pid = JSON.parse(raw)?.pid; } catch { return false; }
-  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
-}
-
 /**
- * 原子发布锁：内容先写进同目录的临时文件，再用硬链接把它变成锁名。
- * 锁名出现时内容一定完整——进程在发布途中退出不会留下无法判断属主的空锁。
- * 锁已被别人发布时抛 EEXIST。硬链接是互斥的唯一来源，不支持的文件系统明确失败，
- * 不退回"先建后写"——那个窗口里两个写入者会同时认为自己持锁。
+ * Single logical history store backed by meta + append-only JSONL; committed messages are immutable.
+ * Append checks disk meta revision/epoch before truncating so external rewrites fall back to atomic rewrite.
  */
-function publishLock(file: string, token: string): void {
-  const temp = `${file}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temp, JSON.stringify({ pid: process.pid, token }), { flag: 'wx', mode: 0o600 });
-    try { fs.linkSync(temp, file); }
-    catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? '';
-      if (code === 'EEXIST') throw error;
-      if (['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK'].includes(code)) {
-        throw new SemaError('HISTORY_WRITE_FAILED', `History locking needs hard links, unsupported at ${path.dirname(file)} (${code})`);
-      }
-      throw error;
-    }
-  } finally { fs.rmSync(temp, { force: true }); }
-}
-
-/**
- * 回收属主已退出的锁，返回锁是否已不构成阻塞。
- * 删除必须在"回收凭据"（同名 .reclaim）保护下进行：持凭据期间锁名一直存在，
- * 别的进程既发布不了新锁也回收不了，所以校验内容和删除之间不会被接替者插进来。
- * 凭据本身也是锁，崩溃后按同一协议在下一层 .reclaim 保护下回收；
- * 不能先移走再校验，否则可能把刚接替的活跃凭据移开，暴露无保护窗口。
- */
-function reclaimLock(file: string): boolean {
-  const raw = readOrNull(file);
-  if (raw === null) return true;
-  if (lockOwnerAlive(raw)) return false;
-  const guard = file + '.reclaim';
-  const token = tryLockFile(guard);
-  if (!token) return false;
-  try {
-    __historyTestHooks.beforeLockReclaim?.(file);
-    // 内容变了说明拿到凭据之前已被接替，锁归他
-    if (readOrNull(file) !== raw) return false;
-    fs.unlinkSync(file);
-    return true;
-  } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
-  finally { releaseLock(guard, token); }
-}
-
-/** 主锁与回收凭据共用同一套互斥和崩溃恢复协议。 */
-function tryLockFile(file: string): string | null {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const token = randomUUID();
-    try { publishLock(file, token); return token; }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (!reclaimLock(file)) return null;
-    }
-  }
-  return null;
-}
-
-/** 取得主干的写入锁，返回令牌；有活跃写入者时返回 null（陈旧锁先回收再重试一次）。 */
-export function tryLockHistory(stem: string): string | null {
-  return tryLockFile(stem + '.lock');
-}
-
-/** 释放自己发布的锁；令牌对不上（已被回收重建）时不动别人的锁。 */
-export function releaseLock(file: string, token: string): void {
-  try { if (JSON.parse(fs.readFileSync(file, 'utf8')).token === token) fs.unlinkSync(file); }
-  catch { /* 已不存在，或内容已被别人接管 */ }
-}
-
-/** One writer per logical history; messages already committed must be immutable. */
 export class HistoryStore {
   private meta: HistoryMeta | null = null;
   private committed: Message[] = [];
@@ -239,7 +158,6 @@ export class HistoryStore {
   private initialized = false;
   private hasPersisted = false;
   private encrypted = false;
-  private lockToken: string | null = null;
   private needsReload = false;
   private pendingMessages?: Message[];
   private agents = new Map<string, { messages: Message[]; bytes: number }>();
@@ -248,20 +166,12 @@ export class HistoryStore {
 
   constructor(readonly stem: string, readonly sessionId: string) {}
 
-  private lock(): void {
+  private ensureOpen(): void {
     if (this.closed) throw new SemaError('HISTORY_BUSY', 'History writer has been closed');
-    if (this.lockToken) return;
-    fs.mkdirSync(path.dirname(this.stem), { recursive: true });
-    const token = tryLockHistory(this.stem);
-    if (!token) throw new SemaError('HISTORY_BUSY', `History is already open: ${this.sessionId}`);
-    this.lockToken = token;
   }
 
   close(): void {
     this.closed = true;
-    if (!this.lockToken) return;
-    releaseLock(this.stem + '.lock', this.lockToken);
-    this.lockToken = null;
   }
 
   get messagePath(): string { return secureName(this.stem + '.jsonl'); }
@@ -302,14 +212,34 @@ export class HistoryStore {
     syncDirectory(path.dirname(this.stem));
   }
 
+  private readDiskMeta(): { revision: number; historyEpoch: number; committedBytes: number; encrypted: boolean } | null {
+    const resolved = resolveSecurePath(this.stem + '.meta.json');
+    if (!resolved.exists) return null;
+    try {
+      const disk = decodeJson(resolved.path);
+      if (disk?.version !== 2 || disk.sessionId !== this.sessionId) return null;
+      return {
+        revision: disk.revision,
+        historyEpoch: disk.historyEpoch,
+        committedBytes: disk.committedBytes,
+        encrypted: resolved.encrypted,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   load(): HistoryData {
-    this.lock();
+    this.ensureOpen();
     this.recover();
-    // A crash while staging a rewrite or a lock leaves only disposable temp files.
-    const prefix = path.basename(this.stem) + '.';
-    for (const file of fs.readdirSync(path.dirname(this.stem))) {
-      const plain = stripEnc(file);
-      if (plain.startsWith(prefix) && plain.endsWith('.tmp')) fs.unlinkSync(path.join(path.dirname(this.stem), file));
+    // A crash while staging a rewrite leaves only disposable temp files.
+    const dir = path.dirname(this.stem);
+    if (fs.existsSync(dir)) {
+      const prefix = path.basename(this.stem) + '.';
+      for (const file of fs.readdirSync(dir)) {
+        const plain = stripEnc(file);
+        if (plain.startsWith(prefix) && plain.endsWith('.tmp')) fs.unlinkSync(path.join(dir, file));
+      }
     }
     const resolved = resolveSecurePath(this.stem + '.meta.json');
     let data: HistoryData;
@@ -333,6 +263,7 @@ export class HistoryStore {
         data.messages.forEach(validateMessage);
         data.todos ??= [];
         this.hasPersisted = true;
+        this.encrypted = legacy.encrypted;
       } else {
         if (resolveSecurePath(this.stem + '.jsonl').exists) corrupt('Orphan JSONL without metadata or legacy history');
         this.hasPersisted = false;
@@ -351,27 +282,41 @@ export class HistoryStore {
   }
 
   save(data: HistoryData, replace = false): void {
-    this.lock();
+    this.ensureOpen();
     if (this.needsReload && resolveSecurePath(this.stem + '.rewrite.json').exists && this.pendingMessages !== data.messages) {
       throw new SemaError('HISTORY_BUSY', 'Reload history before changing a pending rewrite');
     }
     if (!this.initialized || this.needsReload) this.load();
     // Reference comparison catches same-length/same-UUID microcompact without
     // serializing old bodies. Persisted messages are immutable by contract.
-    const append = !replace && !!this.meta && this.encrypted === isEncName(this.messagePath)
-      && this.committed.length <= data.messages.length
+    const prefixMatches = this.committed.length <= data.messages.length
       && this.committed.every((message, i) => message === data.messages[i]);
     const state = this.state(data);
     const stateJson = JSON.stringify(state);
+    // 本地快照无任何改动且加密状态未变：直接返回（涵盖未落盘空会话、v2 以及只读打开后关闭的旧版 .json 会话）
+    const unchanged = !replace && prefixMatches && this.committed.length === data.messages.length && stateJson === this.metadataJson;
+    if (unchanged && (!this.hasPersisted || this.encrypted === isEncName(this.messagePath))) return;
+    // 修改前若磁盘有未完成的重写事务，先恢复再核对 meta，避免按旧边界截断已替换的 JSONL
+    if (resolveSecurePath(this.stem + '.rewrite.json').exists) this.recover();
+    // 核对磁盘 meta：追加时不一致则退回原子 rewrite 避免破坏 JSONL；显式重写也据此分配单调递增的 revision/epoch
+    const diskMeta = this.readDiskMeta();
+    const diskMatches = !!diskMeta && !!this.meta
+      && diskMeta.encrypted === this.encrypted
+      && diskMeta.revision === this.meta.revision
+      && diskMeta.historyEpoch === this.meta.historyEpoch
+      && diskMeta.committedBytes === this.meta.committedBytes;
+    // 本地无改动、仅因加密开关变化准备迁移时：若磁盘已被其他实例更新/迁移则跳过，避免用旧快照覆盖新历史
+    if (unchanged && (this.meta ? !diskMatches : !!diskMeta)) return;
+    const append = !replace && this.encrypted === isEncName(this.messagePath) && prefixMatches && diskMatches;
     const pending = append ? data.messages.slice(this.committed.length) : data.messages;
-    // 从未落盘的空会话且状态无变化：不写空的 .jsonl / .meta.json
-    if (!this.hasPersisted && data.messages.length === 0 && stateJson === this.metadataJson) return;
-    if (append && !pending.length && stateJson === this.metadataJson) return;
+    fs.mkdirSync(path.dirname(this.stem), { recursive: true });
     const base = append ? this.meta!.committedBytes : 0;
+    const baseRevision = Math.max(this.meta?.revision ?? 0, diskMeta?.revision ?? 0);
+    const baseEpoch = Math.max(this.meta?.historyEpoch ?? 0, diskMeta?.historyEpoch ?? 0);
     const meta: HistoryMeta = {
       ...state, version: 2, sessionId: this.sessionId,
-      revision: (this.meta?.revision ?? 0) + 1,
-      historyEpoch: (this.meta?.historyEpoch ?? 0) + (append ? 0 : 1),
+      revision: baseRevision + 1,
+      historyEpoch: baseEpoch + (append ? 0 : 1),
       committedBytes: base,
       messageCount: data.messages.length,
       lastMessageUuid: data.messages[data.messages.length - 1]?.uuid ?? null,
@@ -440,7 +385,7 @@ export class HistoryStore {
 
   saveAgent(agentId: string, messages: Message[]): void {
     if (!messages.length || this.retiredAgents.has(agentId) || this.closed) return;
-    this.lock();
+    this.ensureOpen();
     const file = this.agentPath(agentId);
     fs.mkdirSync(this.stem, { recursive: true });
     const previous = this.agents.get(agentId);
@@ -464,10 +409,13 @@ export class HistoryStore {
       } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
     }
     if (this.meta && !this.needsReload) {
-      const touched = { ...this.meta, revision: this.meta.revision + 1, updatedAt: Date.now() };
-      try { atomicJson(this.stem + '.meta.json', touched); }
-      catch (error) { this.needsReload = true; throw error; }
-      this.meta = touched;
+      const diskMeta = this.readDiskMeta();
+      if (diskMeta && diskMeta.encrypted === this.encrypted && diskMeta.revision === this.meta.revision && diskMeta.historyEpoch === this.meta.historyEpoch) {
+        const touched = { ...this.meta, revision: this.meta.revision + 1, updatedAt: Date.now() };
+        try { atomicJson(this.stem + '.meta.json', touched); }
+        catch (error) { this.needsReload = true; throw error; }
+        this.meta = touched;
+      }
     }
     this.agents.set(agentId, { messages: messages.slice(), bytes: (append ? previous.bytes : 0) + written });
   }

@@ -12,7 +12,7 @@ import { PER_PROJECT_HISTORY_LENGTH_LIMIT, PROJECT_LENGTH_LIMIT, HISTORY_CLEANUP
 import { nowMillis } from './time';
 import { getConfManager } from '../manager/ConfManager';
 import { resolveSecurePath, stripEnc } from './cipher';
-import { HistoryStore, releaseLock, tryLockHistory } from './historyStore';
+import { HistoryStore } from './historyStore';
 import { belongsToHistory, historyGroups, historyStemOf, sessionIdOfStem } from './historyFiles';
 
 export interface HistoryData {
@@ -95,6 +95,12 @@ export function closeHistory(sessionId: string, projectPath?: string): void {
   if (store) { store.close(); stores.delete(key); }
 }
 
+/** 进程级退出兜底：关闭并清空本进程内全部已打开的 HistoryStore（含初始化中途未入池的实例）。 */
+export function closeAllHistories(): void {
+  for (const store of stores.values()) store.close();
+  stores.clear();
+}
+
 export async function loadHistory(sessionId?: string, projectPath?: string): Promise<HistoryData> {
   if (!sessionId) return { messages: [], todos: [] };
   try { return getHistoryStore(sessionId, projectPath, true).load(); }
@@ -148,47 +154,13 @@ export function afterHistoryReaders(stem: string, remove: () => void): void {
   deferredRemovals.set(stem, pending);
 }
 
-type HeldLock = [stem: string, token: string];
-
-/**
- * 接管目录里所有主干的写入锁：拿不到说明有活跃写入者（含正在重写事务中途的会话），返回 null。
- * 崩溃遗留的锁与重写意图不会被当成占用；成功后锁随目录一起删除，失败时调用 unlockDirectory 释放。
- */
-function lockDirectory(dir: string): HeldLock[] | null {
-  const held: HeldLock[] = [];
-  const locked = new Set<string>();
-  // 第二轮捡起拿到锁之后才出现的会话，缩小“新会话在删除途中开始写”的窗口
-  for (let round = 0; round < 2; round++) {
-    for (const file of fs.readdirSync(dir)) {
-      const stem = file.endsWith('.lock') ? file.slice(0, -'.lock'.length) : historyStemOf(file);
-      if (!stem || locked.has(stem)) continue;
-      const fullStem = path.join(dir, stem);
-      const token = tryLockHistory(fullStem);
-      if (!token) { unlockDirectory(held); return null; }
-      locked.add(stem);
-      held.push([fullStem, token]);
-    }
-  }
-  return held;
-}
-
-function unlockDirectory(held: HeldLock[]): void {
-  for (const [stem, token] of held) releaseLock(stem + '.lock', token);
-}
-
 function removeGroup(dir: string, stem: string): boolean {
   const fullStem = path.join(dir, stem);
   if (readers.has(fullStem)) return false;
-  // 删除期间持锁，别的进程既写不进这个会话，也删不掉它
-  const token = tryLockHistory(fullStem);
-  if (!token) return false;
-  const lock = path.basename(fullStem) + '.lock';
-  try {
-    // Remove data before the root metadata, so a failed delete keeps ownership alive.
-    const files = fs.readdirSync(dir).filter(f => f !== lock && belongsToHistory(f, stem));
-    files.sort((a, b) => Number(historyStemOf(a) !== null) - Number(historyStemOf(b) !== null));
-    for (const file of files) fs.rmSync(path.join(dir, file), { recursive: true, force: true });
-  } finally { releaseLock(fullStem + '.lock', token); }
+  // Remove data before the root metadata, so a failed delete keeps ownership alive.
+  const files = fs.readdirSync(dir).filter(f => belongsToHistory(f, stem));
+  files.sort((a, b) => Number(historyStemOf(a) !== null) - Number(historyStemOf(b) !== null));
+  for (const file of files) fs.rmSync(path.join(dir, file), { recursive: true, force: true });
   return true;
 }
 
@@ -247,8 +219,6 @@ function cleanupInactiveProjects(): void {
       ![...stores.values()].some(s => path.dirname(s.stem) === dir.path) && ![...readers.keys()].some(s => path.dirname(s) === dir.path));
 
     for (const dir of dirsToDelete) {
-      const held = lockDirectory(dir.path);
-      if (!held) continue;
       // 附件跟随会话退场：清单在历史目录里，删除前先读出登记的附件；目录删除成功后才释放，删除失败时附件原样保留
       const attachmentIds = collectProjectAttachmentIds(dir.path);
       try {
@@ -256,7 +226,6 @@ function cleanupInactiveProjects(): void {
         logDebug(`删除不活跃项目历史目录: ${dir.name}`);
         releaseAttachmentIds(attachmentIds);
       } catch (deleteError) {
-        unlockDirectory(held);
         logWarn(`删除项目历史目录失败 ${dir.name}: ${deleteError instanceof Error ? deleteError.message : String(deleteError)}`);
         continue;
       }
@@ -304,16 +273,9 @@ export function deleteProjectHistory(projectPath?: string): void {
     for (const [key, store] of stores) {
       if (path.dirname(store.stem) === dir) { store.close(); stores.delete(key); }
     }
-    const held = fs.existsSync(dir) ? lockDirectory(dir) : [];
-    if (!held) throw new Error('Project history is still in use');
     const ids = collectProjectAttachmentIds(dir);
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-      releaseAttachmentIds(ids);
-    } catch (error) {
-      unlockDirectory(held);
-      throw error;
-    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    releaseAttachmentIds(ids);
     fs.rmSync(getProjectSnapshotsDir(target), { recursive: true, force: true });
   } catch (error) { logWarn(`删除历史失败: ${error}`); }
 }
@@ -329,7 +291,7 @@ export function deleteSessionHistory(sessionId: string, projectPath?: string): v
     if ([...stems].some(s => readers.has(path.join(dir, s)))) throw new Error('History is being read by a hook');
     closeHistory(sessionId, target);
     for (const stem of stems) {
-      if (!removeGroup(dir, stem)) logWarn(`会话历史仍被其他进程写入，保留: ${path.join(dir, stem)}`);
+      removeGroup(dir, stem);
     }
     releaseSessionAttachments(dir, [sessionId]);
     cleanupProjectSnapshots(target);

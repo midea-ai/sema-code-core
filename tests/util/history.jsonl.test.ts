@@ -7,13 +7,12 @@ import { isolate, writeFile } from '../helpers/isolate'
 import type { Message } from '../../src/types/message'
 
 const { project, root } = isolate('history-jsonl')
-const { HistoryStore, __historyTestHooks, tryLockHistory, releaseLock } = require('../../src/util/historyStore') as typeof import('../../src/util/historyStore')
+const { HistoryStore, __historyTestHooks } = require('../../src/util/historyStore') as typeof import('../../src/util/historyStore')
 const { getProjectHistoryDir } = require('../../src/util/savePath') as typeof import('../../src/util/savePath')
 const { loadHistory, saveHistory, closeHistory, resolveHistoryFile, deleteSessionHistory, deleteProjectHistory } = require('../../src/util/history') as typeof import('../../src/util/history')
 const { historySessionIds, historyGroups } = require('../../src/util/historyFiles') as typeof import('../../src/util/historyFiles')
 const dir = getProjectHistoryDir(project)
 const message = (uuid: string, content = uuid): Message => ({ type: 'user', uuid: uuid as any, message: { role: 'user', content } })
-const exitedPid = (): number => spawnSync(process.execPath, ['-e', '']).pid as number
 const data = (messages: Message[]) => ({ messages, todos: [] })
 const meta = (stem: string) => JSON.parse(readFileSync(stem + '.meta.json', 'utf8'))
 
@@ -200,16 +199,123 @@ test('delete removes the child directory together with both main files', () => {
   assert.equal(existsSync(stem + '.meta.json'), false)
 })
 
-test('another live writer is rejected rather than interleaving appends', () => {
-  const stem = join(dir, 'locked')
-  const first = new HistoryStore(stem, 'locked')
+test('legacy lock files (even with a live PID) never block loading', () => {
+  const stem = join(dir, 'legacy-lock')
+  const first = new HistoryStore(stem, 'legacy-lock')
   first.save(data([message('1')]))
-  const second = new HistoryStore(stem, 'locked')
-  assert.throws(() => second.load(), { code: 'HISTORY_BUSY' })
+  first.close()
+  writeFile(stem + '.lock', JSON.stringify({ pid: process.pid, token: 'live-pid' }))
+  writeFile(stem + '.lock.reclaim', JSON.stringify({ pid: process.pid, token: 'guard' }))
+  const reopened = new HistoryStore(stem, 'legacy-lock')
+  assert.deepEqual(reopened.load().messages.map(m => m.uuid), ['1'])
+  reopened.close()
+})
+
+test('external meta change causes append to fall back to atomic rewrite without corrupting JSONL', () => {
+  const stem = join(dir, 'external-change')
+  const first = new HistoryStore(stem, 'external-change')
+  const m1 = message('1', 'a'.repeat(500))
+  const m2 = message('2', 'b'.repeat(500))
+  first.save(data([m1, m2]))
+
+  // 另一个写入者把历史重写/压缩成不同长度与 epoch
+  const second = new HistoryStore(stem, 'external-change')
+  second.load()
+  second.save(data([message('compacted', 'short')]), true)
+  second.close()
+
+  // 原写入者继续追加：核对磁盘 meta 不一致，自动退回原子 rewrite 而非按旧偏移截断
+  const m3 = message('3', 'next')
+  first.save(data([m1, m2, m3]))
+  const currentMeta = meta(stem)
+  assert.ok(currentMeta.historyEpoch >= 3)
+  assert.deepEqual(new HistoryStore(stem, 'external-change').load().messages.map(m => m.uuid), ['1', '2', '3'])
   first.close()
 })
 
-test('real process exit during rewrite recovers with a stale process lock', () => {
+test('unchanged snapshot save does not overwrite newer history committed by another instance', () => {
+  const stem = join(dir, 'noop-preserve')
+  const a = new HistoryStore(stem, 'noop-preserve')
+  const m1 = message('1', 'hello')
+  a.save(data([m1]))
+
+  const b = new HistoryStore(stem, 'noop-preserve')
+  const bLoaded = b.load()
+  // a 追加了一条新消息
+  a.save(data([m1, message('2', 'newer')]))
+  a.close()
+
+  // b 无改动直接保存（模拟 dispose 兜底保存）：不应把 a 的新消息覆盖掉
+  b.save(data(bLoaded.messages))
+  b.close()
+  assert.deepEqual(new HistoryStore(stem, 'noop-preserve').load().messages.map(m => m.uuid), ['1', '2'])
+})
+
+test('unchanged legacy v1 snapshot save does not rewrite or overwrite migrated v2 history', () => {
+  const stem = join(dir, 'legacy-noop-preserve')
+  writeFile(stem + '.json', JSON.stringify(data([message('old', 'legacy')])))
+
+  const a = new HistoryStore(stem, 'legacy-noop-preserve')
+  const aLoaded = a.load()
+  const b = new HistoryStore(stem, 'legacy-noop-preserve')
+  const bLoaded = b.load()
+
+  // A 追加消息并迁移到 v2
+  a.save(data([...aLoaded.messages, message('new', 'migrated')]))
+  a.close()
+
+  // B 原样保存（无改动）：不应覆盖 A 刚迁移后的新历史
+  b.save(data(bLoaded.messages))
+  b.close()
+  assert.deepEqual(new HistoryStore(stem, 'legacy-noop-preserve').load().messages.map(m => m.uuid), ['old', 'new'])
+})
+
+test('explicit rewrite advances revision and epoch above current disk meta', () => {
+  const stem = join(dir, 'monotonic-rewrite')
+  const a = new HistoryStore(stem, 'monotonic-rewrite')
+  a.save(data([message('0', 'init')]))
+
+  const b = new HistoryStore(stem, 'monotonic-rewrite')
+  b.load()
+
+  // 两个实例加载同一版本后依次显式重写为等长消息，revision/epoch 必须严格递增
+  const aReplaced = message('a', 'xxxx')
+  a.save(data([aReplaced]), true)
+  const metaAfterA = meta(stem)
+  b.save(data([message('b', 'yyyy')]), true)
+  const metaAfterB = meta(stem)
+  assert.ok(metaAfterB.revision > metaAfterA.revision)
+  assert.ok(metaAfterB.historyEpoch > metaAfterA.historyEpoch)
+
+  // a 随后再追加时能检测到磁盘已变并退回 rewrite，不会把新消息拼到 b 的历史后面
+  a.save(data([aReplaced, message('a2', 'next')]))
+  assert.deepEqual(new HistoryStore(stem, 'monotonic-rewrite').load().messages.map(m => m.uuid), ['a', 'a2'])
+  a.close()
+  b.close()
+})
+
+test('pending external rewrite is recovered before an initialized store appends', () => {
+  const stem = join(dir, 'pending-rewrite-before-append')
+  const a = new HistoryStore(stem, 'pending-rewrite-before-append')
+  const m1 = message('1', 'a'.repeat(500))
+  a.save(data([m1]))
+
+  const b = new HistoryStore(stem, 'pending-rewrite-before-append')
+  b.load()
+  // b 替换了 JSONL 但在替换 meta 前中断，磁盘残留 .rewrite.json + 旧 meta
+  __historyTestHooks.afterStep = at => { if (at === 'rewrite:messages') throw new Error('crash after messages') }
+  try { assert.throws(() => b.save(data([message('b', 'short')]), true), /crash after messages/) }
+  finally { __historyTestHooks.afterStep = undefined; b.close() }
+  assert.equal(existsSync(stem + '.rewrite.json'), true)
+
+  // a 继续追加前先恢复待完成重写，感知到磁盘已变并退回 rewrite，不会产生损坏的历史
+  a.save(data([m1, message('2', 'follow-up')]))
+  a.close()
+  assert.equal(existsSync(stem + '.rewrite.json'), false)
+  assert.deepEqual(new HistoryStore(stem, 'pending-rewrite-before-append').load().messages.map(m => m.uuid), ['1', '2'])
+})
+
+test('real process exit during rewrite recovers cleanly', () => {
   const stem = join(dir, 'process-exit')
   const store = new HistoryStore(stem, 'process-exit')
   store.save(data([message('old')]))
@@ -221,191 +327,38 @@ test('real process exit during rewrite recovers with a stale process lock', () =
   reopened.close()
 })
 
-test('deletion reclaims a lock left by an exited process instead of keeping the files', () => {
-  const { pid } = spawnSync(process.execPath, ['-e', ''])
-  saveHistory('dead-lock', [message('1')], [], project, undefined, undefined, true)
-  const stem = resolveHistoryFile('dead-lock', project).stem
-  closeHistory('dead-lock', project)
-  writeFile(stem + '.lock', JSON.stringify({ pid, token: 'dead' }))
-  deleteSessionHistory('dead-lock', project)
+test('session and project deletion remove legacy lock files and crashed rewrite artifacts', () => {
+  saveHistory('delete-legacy-lock', [message('1')], [], project, undefined, undefined, true)
+  const stem = resolveHistoryFile('delete-legacy-lock', project).stem
+  closeHistory('delete-legacy-lock', project)
+  writeFile(stem + '.lock', JSON.stringify({ pid: process.pid, token: 'live' }))
+  writeFile(stem + '.lock.reclaim', JSON.stringify({ pid: process.pid, token: 'guard' }))
+  deleteSessionHistory('delete-legacy-lock', project)
   assert.equal(existsSync(stem + '.jsonl'), false)
   assert.equal(existsSync(stem + '.meta.json'), false)
   assert.equal(existsSync(stem + '.lock'), false)
-})
+  assert.equal(existsSync(stem + '.lock.reclaim'), false)
 
-test('a lock held by a live writer still keeps the history', () => {
-  const stem = join(dir, 'live-lock')
-  const store = new HistoryStore(stem, 'live-lock')
-  store.save(data([message('1')]))
-  deleteSessionHistory('live-lock', project)
-  assert.equal(existsSync(stem + '.jsonl'), true)
+  const crashStem = join(dir, 'crash-delete')
+  const store = new HistoryStore(crashStem, 'crash-delete')
+  store.save(data([message('old')]))
   store.close()
-})
+  const result = spawnSync(process.execPath, ['--import', 'tsx', join(__dirname, '../helpers/historyCrash.ts'), crashStem, 'crash-delete'], { env: { ...process.env, SEMA_ROOT: root }, encoding: 'utf8' })
+  assert.equal(result.status, 37, result.stderr)
+  assert.equal(existsSync(crashStem + '.rewrite.json'), true)
+  deleteSessionHistory('crash-delete', project)
+  assert.equal(existsSync(crashStem + '.jsonl'), false)
+  assert.equal(existsSync(crashStem + '.meta.json'), false)
+  assert.equal(existsSync(crashStem + '.rewrite.json'), false)
 
-test('project deletion reclaims stale locks instead of reporting the project in use', () => {
   const other = join(root, 'stale-project')
   mkdirSync(join(other, '.sema'), { recursive: true })
   saveHistory('stale', [message('1')], [], other, undefined, undefined, true)
-  const stem = resolveHistoryFile('stale', other).stem
+  const otherStem = resolveHistoryFile('stale', other).stem
   closeHistory('stale', other)
-  writeFile(stem + '.lock', JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid, token: 'dead' }))
+  writeFile(otherStem + '.lock', JSON.stringify({ pid: process.pid, token: 'live' }))
   deleteProjectHistory(other)
   assert.equal(existsSync(getProjectHistoryDir(other)), false)
-})
-
-test('a crashed writer leaves nothing behind that blocks deleting its session', () => {
-  const stem = join(dir, 'crash-delete')
-  const store = new HistoryStore(stem, 'crash-delete')
-  store.save(data([message('old')]))
-  store.close()
-  const result = spawnSync(process.execPath, ['--import', 'tsx', join(__dirname, '../helpers/historyCrash.ts'), stem, 'crash-delete'], { env: { ...process.env, SEMA_ROOT: root }, encoding: 'utf8' })
-  assert.equal(result.status, 37, result.stderr)
-  assert.equal(existsSync(stem + '.lock'), true)
-  assert.equal(existsSync(stem + '.rewrite.json'), true)
-  deleteSessionHistory('crash-delete', project)
-  assert.equal(existsSync(stem + '.jsonl'), false)
-  assert.equal(existsSync(stem + '.meta.json'), false)
-  assert.equal(existsSync(stem + '.rewrite.json'), false)
-  assert.equal(existsSync(stem + '.lock'), false)
-})
-
-test('an empty lock left by a dead publisher is reclaimed on load and on delete', () => {
-  const store = new HistoryStore(join(dir, 'empty-lock'), 'empty-lock')
-  store.save(data([message('1')]))
-  store.close()
-  const stem = store.stem
-  writeFile(stem + '.lock', '')
-  const reopened = new HistoryStore(stem, 'empty-lock')
-  assert.deepEqual(reopened.load().messages.map(m => m.uuid), ['1'])
-  reopened.close()
-  writeFile(stem + '.lock', '')
-  deleteSessionHistory('empty-lock', project)
-  assert.equal(existsSync(stem + '.jsonl'), false)
-  assert.equal(existsSync(stem + '.lock'), false)
-})
-
-test('a lock taken over while being reclaimed keeps its files', () => {
-  saveHistory('taken-over', [message('1')], [], project, undefined, undefined, true)
-  const stem = resolveHistoryFile('taken-over', project).stem
-  closeHistory('taken-over', project)
-  const lock = stem + '.lock'
-  writeFile(lock, JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid, token: 'dead' }))
-  // 判定属主已退出之后、回收之前，另一个进程接替了这个会话
-  __historyTestHooks.beforeLockReclaim = file => writeFile(file, JSON.stringify({ pid: process.pid, token: 'taken' }))
-  try { deleteSessionHistory('taken-over', project) }
-  finally { __historyTestHooks.beforeLockReclaim = undefined }
-  assert.equal(existsSync(stem + '.jsonl'), true)
-  assert.equal(JSON.parse(readFileSync(lock, 'utf8')).token, 'taken')
-})
-
-test('a reclaim in progress holds the session against other reclaimers', () => {
-  saveHistory('guarded', [message('1')], [], project, undefined, undefined, true)
-  const stem = resolveHistoryFile('guarded', project).stem
-  closeHistory('guarded', project)
-  const lock = stem + '.lock'
-  writeFile(lock, JSON.stringify({ pid: exitedPid(), token: 'dead' }))
-  writeFile(lock + '.reclaim', JSON.stringify({ pid: process.pid, token: 'guard' }))
-  deleteSessionHistory('guarded', project)
-  assert.equal(existsSync(stem + '.jsonl'), true)
-  assert.equal(JSON.parse(readFileSync(lock, 'utf8')).token, 'dead')
-})
-
-test('a reclaim guard left by an exited process is taken over', () => {
-  saveHistory('guarded-dead', [message('1')], [], project, undefined, undefined, true)
-  const stem = resolveHistoryFile('guarded-dead', project).stem
-  closeHistory('guarded-dead', project)
-  const lock = stem + '.lock'
-  writeFile(lock, JSON.stringify({ pid: exitedPid(), token: 'dead' }))
-  writeFile(lock + '.reclaim', JSON.stringify({ pid: exitedPid(), token: 'guard' }))
-  deleteSessionHistory('guarded-dead', project)
-  assert.equal(existsSync(stem + '.jsonl'), false)
-  assert.equal(existsSync(lock), false)
-  assert.equal(existsSync(lock + '.reclaim'), false)
-})
-
-test('competing recovery of a dead guard never gives two writers a lock', t => {
-  const fs = require('node:fs') as typeof import('node:fs')
-  const stem = join(dir, 'guard-race')
-  const lock = stem + '.lock'
-  const guard = lock + '.reclaim'
-  const pid = exitedPid()
-  writeFile(lock, JSON.stringify({ pid, token: 'dead-writer' }))
-  writeFile(guard, JSON.stringify({ pid, token: 'dead-reclaimer' }))
-  const rename = fs.renameSync
-  const unlink = fs.unlinkSync
-  let competed = false
-  let moved = false
-  let duringB = false
-  let modifyGuard: (() => void) | undefined
-  const acquired: string[] = []
-  const acquire = () => {
-    const token = tryLockHistory(stem)
-    if (token) acquired.push(token)
-  }
-  const compete = (modify: () => void) => {
-    // A paused immediately before modifying the stale guard. Let B try to take it.
-    competed = true
-    modifyGuard = modify
-    duringB = true
-    try { acquire() } finally { duringB = false }
-    if (!moved) modify()
-  }
-  t.mock.method(fs, 'renameSync', (source: string, target: string) => {
-    if (source === guard && !competed) return compete(() => rename(source, target))
-    return rename(source, target)
-  })
-  t.mock.method(fs, 'unlinkSync', (file: string) => {
-    if (file === guard && !competed) return compete(() => unlink(file))
-    if (file === lock && duringB && !moved) {
-      // B passed its final lock check. A must not displace B's guard and let C in.
-      moved = true
-      modifyGuard!()
-      acquire()
-    }
-    return unlink(file)
-  })
-  try {
-    acquire()
-    assert.equal(competed, true)
-    assert.equal(acquired.length, 1, 'only one of A, B and C may acquire the writer lock')
-    assert.equal(JSON.parse(readFileSync(lock, 'utf8')).token, acquired[0])
-    assert.equal(tryLockHistory(stem), null, 'the winning writer remains protected')
-  } finally {
-    t.mock.restoreAll()
-    for (const token of acquired) releaseLock(lock, token)
-  }
-})
-
-for (const boundary of ['before', 'after']) {
-  test(`recovery survives a process exit ${boundary} removing a dead reclaim guard`, () => {
-    const id = `guard-crash-${boundary}`
-    const stem = join(dir, id)
-    const store = new HistoryStore(stem, id)
-    store.save(data([message('preserved')]))
-    store.close()
-    const pid = exitedPid()
-    writeFile(stem + '.lock', JSON.stringify({ pid, token: 'dead-writer' }))
-    writeFile(stem + '.lock.reclaim', JSON.stringify({ pid, token: 'dead-reclaimer' }))
-    const result = spawnSync(process.execPath, ['--import', 'tsx', join(__dirname, '../helpers/historyLockCrash.ts'), stem, boundary], {
-      env: { ...process.env, SEMA_ROOT: root }, encoding: 'utf8', timeout: 10_000,
-    })
-    assert.equal(result.status, 38, result.stderr)
-    const reopened = new HistoryStore(stem, id)
-    try {
-      assert.deepEqual(reopened.load().messages.map(m => m.uuid), ['preserved'])
-      assert.throws(() => new HistoryStore(stem, id).load(), { code: 'HISTORY_BUSY' })
-    } finally { reopened.close() }
-    deleteSessionHistory(id, project)
-    assert.equal(existsSync(stem + '.jsonl'), false)
-  })
-}
-
-test('unsupported hard links fail without publishing an incomplete lock', t => {
-  const fs = require('node:fs') as typeof import('node:fs')
-  const stem = join(dir, 'unsupported-lock')
-  t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' }) })
-  assert.throws(() => tryLockHistory(stem), { code: 'HISTORY_WRITE_FAILED' })
-  assert.equal(existsSync(stem + '.lock'), false)
 })
 
 test('project deletion discards a rewrite transaction left by a crashed writer', () => {
@@ -458,13 +411,13 @@ test('saving an empty brand-new session creates no files or project history dire
   saveHistory('never-used', [], [], freshProject)
   assert.equal(existsSync(freshDir), false)
 
-  // 指定新 sessionId 经 loadHistory 打开后未发消息直接保存并关闭：不留 .jsonl / .meta.json / .lock
+  // 指定新 sessionId 经 loadHistory 打开后未发消息直接保存并关闭：不建目录，也不留 .jsonl / .meta.json
   const loaded = await loadHistory('fixed-empty', freshProject)
   assert.deepEqual(loaded.messages, [])
   saveHistory('fixed-empty', [], [], freshProject, {}, [], true)
   closeHistory('fixed-empty', freshProject)
   assert.equal(resolveHistoryFile('fixed-empty', freshProject).exists, false)
-  assert.deepEqual(readdirSync(freshDir), [])
+  assert.equal(existsSync(freshDir), false)
 
   // 一旦写入过消息，后续清空（replace=true）仍会正常提交为空历史
   saveHistory('fixed-empty', [message('m1')], [], freshProject, {}, [], true)

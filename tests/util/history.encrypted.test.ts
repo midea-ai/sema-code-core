@@ -88,7 +88,7 @@ test('跨天恢复：按会话 id 扫到旧日期的 .json.enc，保存仍写回
   assert.deepEqual((await loadHistory('s3', project)).messages, messages.slice(0, 1))
 
   await saveHistory('s3', messages, [], project, undefined, undefined, false)
-  assert.deepEqual(listHistory().filter(f => f.includes('s3') && !f.endsWith('.lock')).sort(), ['2020-01-01_s3.jsonl.enc', '2020-01-01_s3.meta.json.enc'])
+  assert.deepEqual(listHistory().filter(f => f.includes('s3')).sort(), ['2020-01-01_s3.jsonl.enc', '2020-01-01_s3.meta.json.enc'])
 })
 
 test('重装后密钥换了：打开旧会话报 HISTORY_DECRYPT_FAILED，文件原样保留，不会被当空会话覆盖', async () => {
@@ -152,7 +152,7 @@ test('密文追加不重加密旧行，重写中断后以同一密钥恢复完�
   const reopened = new HistoryStore(store.stem, store.sessionId)
   assert.deepEqual(reopened.load().messages, [])
   assert.equal(existsSync(store.stem + '.rewrite.json.enc'), false)
-  assert.equal(listHistory().some(f => f.startsWith('enc-recover.') && !f.endsWith('.enc') && !f.endsWith('.lock')), false)
+  assert.equal(listHistory().some(f => f.startsWith('enc-recover.') && !f.endsWith('.enc')), false)
   reopened.close()
 })
 
@@ -167,4 +167,51 @@ test('v2 已提交消息换钥或被破坏时报错，不删除密文或回退�
   writeFileSync(file, wrong)
   await rejectsWithCode(loadHistory('v2-wrong-key', project), 'HISTORY_DECRYPT_FAILED')
   assert.equal(readFileSync(file, 'utf8'), wrong)
+})
+
+test('开启加密迁移时：单实例原样保存可迁移，双实例中无改动保存不覆盖已迁移的新历史', () => {
+  const { HistoryStore } = require('../../src/util/historyStore') as typeof import('../../src/util/historyStore')
+
+  // 1) 单实例原样保存旧明文 .json：正常迁移为密文并删除明文
+  const singleStem = join(historyDir, 'enc-migrate-single')
+  writeFile(singleStem + '.json', JSON.stringify({ messages: messages.slice(0, 1), todos: [] }))
+  const single = new HistoryStore(singleStem, 'enc-migrate-single')
+  const singleLoaded = single.load()
+  single.save(singleLoaded)
+  single.close()
+  assert.equal(existsSync(singleStem + '.json'), false)
+  assert.equal(existsSync(singleStem + '.meta.json.enc'), true)
+  assert.deepEqual(new HistoryStore(singleStem, 'enc-migrate-single').load().messages, messages.slice(0, 1))
+
+  // 2) 双实例打开同一旧明文 .json：A 追加并迁移，B 原样保存不应覆盖 A 的新消息
+  const legacyStem = join(historyDir, 'enc-migrate-dual-v1')
+  writeFile(legacyStem + '.json', JSON.stringify({ messages: messages.slice(0, 1), todos: [] }))
+  const a1 = new HistoryStore(legacyStem, 'enc-migrate-dual-v1')
+  const a1Loaded = a1.load()
+  const b1 = new HistoryStore(legacyStem, 'enc-migrate-dual-v1')
+  const b1Loaded = b1.load()
+  a1.save({ ...a1Loaded, messages })
+  a1.close()
+  b1.save(b1Loaded)
+  b1.close()
+  assert.deepEqual(new HistoryStore(legacyStem, 'enc-migrate-dual-v1').load().messages, messages)
+
+  // 3) 双实例打开同一明文 v2：A 追加并迁移，B 原样保存不应覆盖 A 的新消息
+  const v2Stem = join(historyDir, 'enc-migrate-dual-v2')
+  const line = JSON.stringify(messages[0]) + '\n'
+  writeFile(v2Stem + '.jsonl', line)
+  writeFile(v2Stem + '.meta.json', JSON.stringify({
+    version: 2, sessionId: 'enc-migrate-dual-v2', revision: 1, historyEpoch: 1,
+    committedBytes: Buffer.byteLength(line), messageCount: 1, lastMessageUuid: messages[0].uuid,
+    updatedAt: Date.now(), todos: [], todoTasks: [], readFileTimestamps: {}, goal: null,
+  }))
+  const a2 = new HistoryStore(v2Stem, 'enc-migrate-dual-v2')
+  const a2Loaded = a2.load()
+  const b2 = new HistoryStore(v2Stem, 'enc-migrate-dual-v2')
+  const b2Loaded = b2.load()
+  a2.save({ ...a2Loaded, messages })
+  a2.close()
+  b2.save(b2Loaded)
+  b2.close()
+  assert.deepEqual(new HistoryStore(v2Stem, 'enc-migrate-dual-v2').load().messages, messages)
 })

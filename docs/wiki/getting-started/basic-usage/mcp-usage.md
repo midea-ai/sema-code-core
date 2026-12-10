@@ -203,11 +203,11 @@ MCP 工具在 Sema 中以 `mcp__{server}__{tool}` 格式引用（server 名中�
 
 在对话中直接使用 `mcp__filesystem__read_file` 即可调用该工具。
 
-### 调用期间的中断与运行中提示
+### 调用期间的中断、运行中提示与空闲转后台
 
 - MCP 工具支持用户中断：中断信号会透传给 MCP SDK，本地立即结束本次调用并向服务器发送取消通知；服务器是否真正停止取决于其实现，迟到的结果会被丢弃。中断后以空结果正常收尾，`tool:execution:complete` 事件带 `interrupted: true`。
-- 服务器发来的进度通知（`notifications/progress`）逐条转为 `tool:execution:chunk` 事件，内容为服务器的 `message`，没有则为 `progress/total`。调用超过 3 秒仍未返回且没收到过进度时，补发一条自建的运行中提示；短调用不发。
-- 单次调用空闲 2 分钟（无响应也无进度）即超时，每收到一次进度重新计时；不设总时长上限，持续报进度的任务靠用户中断止损。
+- 服务器发来的进度通知（`notifications/progress`）在前台逐条转为 `tool:execution:chunk` 事件，内容为服务器的 `message`，没有则为 `progress/total`。调用超过 3 秒仍未返回且没收到过进度时，补发一条自建的运行中提示；短调用不发。
+- 主代理且未禁用后台任务（`disableBackgroundTasks` 为 false）且本会话后台任务未达上限时：单次调用空闲 1 分钟（无响应且无新进度，每收到一次进度重新计时）自动转入后台托管（触发 `task:start`，释放主对话，不再受主对话中断影响），后台期间后续进度以覆盖式 `task:progress` 推送，完成后通过 `task:end` 和 `[task-notification]` 唤醒模型继续处理（支持携带归一化后的图片结果）。不可转后台场景（子代理、禁用后台任务或配额已满）仍按空闲 2 分钟超时报错。
 
 ## 实时事件监听
 

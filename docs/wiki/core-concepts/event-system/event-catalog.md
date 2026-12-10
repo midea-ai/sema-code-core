@@ -423,7 +423,7 @@ SubAgent 执行结束。
 
 ### `task:start`
 
-后台任务启动（run_shell 后台命令或转入后台的 SubAgent）。
+后台任务启动（`run_shell` 后台命令、转入后台的 `SubAgent` 或空闲超时转后台的 `MCPTool`）。
 
 ```typescript
 {
@@ -432,8 +432,9 @@ SubAgent 执行结束。
   command: string
   filepath: string
   status: 'running' | 'completed' | 'failed' | 'killed'
-  type: 'RunShell' | 'SubAgent'
+  type: 'RunShell' | 'SubAgent' | 'MCPTool'
   agentType?: string   // SubAgent 任务专用：代理类型（对应 agent_type）
+  progress?: string    // MCPTool 任务专用：转后台前已收到的最新进度文案
 }
 ```
 
@@ -460,8 +461,22 @@ SubAgent 执行结束。
   command: string
   filepath: string
   status: 'running' | 'completed' | 'failed' | 'killed'
-  type: 'RunShell' | 'SubAgent'
+  type: 'RunShell' | 'SubAgent' | 'MCPTool'
   agentType?: string   // SubAgent 任务专用：代理类型（对应 agent_type）
+  progress?: string    // MCPTool 任务专用：最新进度文案
+}
+```
+
+### `task:progress`
+
+后台 MCP 任务收到 `notifications/progress` 时触发（覆盖式语义，后一条替换前一条；不累加、不写入最终结果）。
+
+```typescript
+{
+  taskId: string
+  progress: string     // 最新一条进度文案
+  current?: number     // 可选：原始 progress 数值
+  total?: number       // 可选：原始 total 数值
 }
 ```
 

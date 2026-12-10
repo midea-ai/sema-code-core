@@ -266,6 +266,7 @@ core 从三个入口导出:`sema-core`(只有 `SemaCore` / `SemaSession` 两个�
 | sema-core | Python | Java | C# | 参数 | 差异点备注 |
 | --- | --- | --- | --- | --- | --- |
 | `getTaskList` | `get_task_list` | `getTaskList` | `GetTaskList` | — | — |
+| `getTaskOutput` | `get_task_output` | `getTaskOutput` | `GetTaskOutput` | `taskId: string`(必填) | 读取任务最终输出(或当前缓存输出) |
 | `watchTask` | `watch_task` | `watchTask` | `WatchTask` | `taskId: string`(必填), `onDelta: (delta) => void`(必填) | — |
 | `stopTask` | `stop_task` | `stopTask` | `StopTask` | `taskId: string`(必填) | — |
 | `stopAllTasks` | `stop_all_tasks` | `stopAllTasks` | `StopAllTasks` | — | — |
@@ -327,9 +328,10 @@ core 从三个入口导出:`sema-core`(只有 `SemaCore` / `SemaSession` 两个�
 | **子代理与后台任务** | | |
 | `task:agent:start` | `TaskAgentStartData` | 子 agent 开始 |
 | `task:agent:end` | `TaskAgentEndData` | 子 agent 结束 |
-| `task:start` | `TaskStartData` | 后台任务开始 |
+| `task:start` | `TaskStartData` | 后台任务开始(`RunShell` / `SubAgent` / `MCPTool`) |
 | `task:end` | `TaskEndData` | 后台任务结束 |
 | `task:transfer` | `TaskTransferData` | 前台转后台 |
+| `task:progress` | `TaskProgressData` | 后台任务覆盖式进度更新(后一条替换前一条,用于后台 MCP 任务) |
 | `todos:update` | `TodosUpdateData` | 待办列表更新(Task 工具执行后) |
 | **其它状态与统计** | | |
 | `topic:update` | `TopicUpdateData` | 会话话题标题更新 |
@@ -444,7 +446,7 @@ FileReferenceData                                           // 文件引用
 PickOptionQuestion, PickOptionRequestData, PickOptionResponseData  // 问答:题型(判别联合) / 请求 / 应答
 PlanExitRequestData, PlanExitResponseData, PlanImplementData       // Plan 模式:退出请求 / 应答 / 实施
 TaskAgentStartData, TaskAgentEndData                        // 子代理:开始 / 结束
-CronTaskStatus, TaskStartData, TaskEndData, TaskTransferData // 后台任务:状态 / 开始 / 结束 / 转后台
+CronTaskStatus, TaskStartData, TaskEndData, TaskTransferData, TaskProgressData // 后台任务:状态 / 开始 / 结束 / 转后台 / 进度更新
 quickchatResponseData                                       // quickchat 旁路问答
 CronUpdateData, MCPServerStatusData                         // 进程级事件数据:cron 变更 / MCP 状态
 ProcessEvent                                                // 进程级事件名联合

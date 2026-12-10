@@ -98,7 +98,10 @@ export interface WorkerHandle {
   alive: boolean;
 }
 
-interface Pending { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+interface Pending { action: string; resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+
+/** 只读状态探测：不代表 worker 正在执行写/初始化操作，不阻拦空闲回收与触顶淘汰 */
+const PROBE_ACTIONS = new Set(['worker.stats', 'session.getTaskList', 'session.getCronTasks']);
 
 export interface PoolOptions {
   entryPath: string;
@@ -137,6 +140,8 @@ const CRON_STALE_GUARD_MS = 2 * 60_000;
  */
 export class WorkerPool extends EventEmitter {
   private workers = new Map<string, WorkerHandle>();
+  /** 正在退出中的同目录 worker：acquire 必须等旧 worker 真正退出（dispose 落盘完成）后再拉新 worker，避免新旧重叠读写 */
+  private closing = new Map<string, Promise<void>>();
   private pending = new Map<string, Pending>();
   private seq = 0;
   private timer: NodeJS.Timeout;
@@ -172,28 +177,29 @@ export class WorkerPool extends EventEmitter {
   /** 获取或拉起 worker */
   async acquire(workingDir: string): Promise<WorkerHandle> {
     if (!fs.existsSync(workingDir)) throw new Error(`工作目录不存在: ${workingDir}`);
-    let w = this.workers.get(workingDir);
-    if (w && w.alive && !fs.existsSync(w.workingDir)) { void this.kill(w); w = undefined; }
-    if (w && w.alive) {
-      w.lastUsed = Date.now();
-      await w.ready;
-      return w;
-    }
-    // 硬上限（豁免目录不计数）：先回收最久未用且空闲的；均忙则拒绝，绝不超限 spawn
-    if (!this.opts.exemptDirs?.has(workingDir)) {
-      while (this.countedSize() >= this.maxWorkers()) {
+    const exempt = !!this.opts.exemptDirs?.has(workingDir);
+    for (;;) {
+      while (this.closing.has(workingDir)) await this.closing.get(workingDir);
+      let w = this.workers.get(workingDir);
+      if (w && w.alive && !fs.existsSync(w.workingDir)) { await this.kill(w); w = undefined; }
+      if (w && w.alive) {
+        w.lastUsed = Date.now();
+        await w.ready;
+        return w;
+      }
+      // 硬上限（豁免目录不计数）：先回收最久未用且空闲的；均忙则拒绝，绝不超限 spawn
+      if (!exempt && this.countedSize() >= this.maxWorkers()) {
         if (!(await this.evictOne())) {
           throw new Error(`已达 worker 上限(${this.maxWorkers()})且均在处理或有运行中任务，请等待其他会话完成或关闭部分会话`);
         }
+        // 回收或等待期间，同目录可能被拉起/关闭，或名额被别的目录占走，回到循环顶重检
+        continue;
       }
-      // 回收等待期间，可能已有并发请求拉起了同目录 worker
-      w = this.workers.get(workingDir);
-      if (w && w.alive) { w.lastUsed = Date.now(); await w.ready; return w; }
+      w = this.spawn(workingDir);
+      this.workers.set(workingDir, w);
+      await w.ready;
+      return w;
     }
-    w = this.spawn(workingDir);
-    this.workers.set(workingDir, w);
-    await w.ready;
-    return w;
   }
 
   private spawn(workingDir: string): WorkerHandle {
@@ -268,27 +274,43 @@ export class WorkerPool extends EventEmitter {
         this.pending.delete(id);
         reject(new Error(`worker request timeout: ${action}`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { action, resolve, reject, timer });
       w.backend.send({ type: 'req', id, action, sessionId, payload });
     });
   }
 
   /** 关闭 worker（优雅：请求 worker 自行 dispose 后退出，5 秒未退出则强制结束）；resolve 于 worker 真正退出 */
   kill(w: WorkerHandle): Promise<void> {
-    if (!w.alive) return Promise.resolve();
+    if (!w.alive) return this.closing.get(w.workingDir) ?? Promise.resolve();
     // 退出请求发出后通道随即不可用，但 exit 事件可能延迟数秒：
-    // 先标记死亡并摘出池，避免这期间巡检路径（reapSessions 等）继续向它 send
+    // 先标记死亡并摘出池，避免这期间巡检路径（reapSessions 等）继续向它 send；
+    // 同时登记到 closing，让同目录的 acquire 等它彻底退出后再拉新 worker
     w.alive = false;
     if (this.workers.get(w.workingDir) === w) this.workers.delete(w.workingDir);
     const exited = new Promise<void>((resolve) => w.backend.on('exit', () => resolve()));
     w.backend.requestExit();
     const t = setTimeout(() => w.backend.forceKill(), 5000);
     t.unref?.();
-    return exited.then(() => clearTimeout(t));
+    const done = exited.then(() => { clearTimeout(t); });
+    const prev = this.closing.get(w.workingDir);
+    const tracked = prev ? prev.then(() => done, () => done) : done;
+    this.closing.set(w.workingDir, tracked);
+    void tracked.finally(() => { if (this.closing.get(w.workingDir) === tracked) this.closing.delete(w.workingDir); });
+    return done;
   }
 
-  /** 空闲 = 无 processing、无未决交互请求的会话（订阅不算忙：worker 回收后按需恢复） */
+  /** worker 上是否还有非只读探测的在飞请求（如 session.create、fork 等） */
+  private hasPending(w: WorkerHandle): boolean {
+    const prefix = `${w.id}:`;
+    for (const [id, p] of this.pending) {
+      if (id.startsWith(prefix) && !PROBE_ACTIONS.has(p.action)) return true;
+    }
+    return false;
+  }
+
+  /** 空闲 = 无在飞请求、无 processing、无未决交互请求的会话（订阅不算忙：worker 回收后按需恢复） */
   private isIdle(w: WorkerHandle): boolean {
+    if (this.hasPending(w)) return false;
     for (const sid of w.sessions) {
       if (this.opts.isSessionBusy(sid)) return false;
     }

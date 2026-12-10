@@ -152,19 +152,22 @@ export class MCPClient {
     }
   }
 
-  /** 单次工具调用的空闲超时 (ms)：这么久没有响应也没有进度通知才超时；每收到一次进度重新计时，不设总上限（持续报进度的任务止损靠用户中断） */
-  private static readonly CALL_IDLE_TIMEOUT = 120000
+  /** 单次工具调用的空闲超时 (ms)：不可转后台场景（子代理 / disableBackgroundTasks）下的空闲超时；收到进度重新计时 */
+  static readonly CALL_IDLE_TIMEOUT = 120000
+  /** 允许转后台场景下的 SDK 层兜底超时 (ms)：前台由适配器按 1 分钟空闲转后台，SDK 侧只做防僵尸连接的宽松兜底 */
+  static readonly BG_CALL_IDLE_TIMEOUT = 30 * 60 * 1000
 
   /**
    * 调用 MCP 工具
-   * signal：用户中断信号。SDK 收到后本地立即以 abort 拒绝本次调用，并向 server 发 notifications/cancelled；
+   * signal：中断信号。SDK 收到后本地立即以 abort 拒绝本次调用，并向 server 发 notifications/cancelled；
    * server 是否真的停止取决于其实现，不停的话迟到的结果会被 SDK 丢弃
    * onprogress：server 发来的 notifications/progress。传了回调 SDK 才会在请求里带 progressToken，server 才会发
+   * timeout：SDK 单次调用空闲超时（ms），默认 CALL_IDLE_TIMEOUT，收到进度重新计时
    */
   async callTool(
     toolName: string,
     args: Record<string, unknown>,
-    opts?: { signal?: AbortSignal; onprogress?: (progress: MCPProgress) => void },
+    opts?: { signal?: AbortSignal; onprogress?: (progress: MCPProgress) => void; timeout?: number },
   ): Promise<MCPToolResult> {
     if (this._status !== 'connected') {
       throw new Error(t('mcp.notConnected', { name: this.config.name }))
@@ -176,7 +179,7 @@ export class MCPClient {
       {
         signal: opts?.signal,
         onprogress: opts?.onprogress,
-        timeout: MCPClient.CALL_IDLE_TIMEOUT,
+        timeout: opts?.timeout ?? MCPClient.CALL_IDLE_TIMEOUT,
         resetTimeoutOnProgress: true,
       },
     )
@@ -189,17 +192,44 @@ export class MCPClient {
 
   private createTransport(): McpTransport {
     switch (this.config.transport) {
-      case 'stdio':
+      case 'stdio': {
         if (!this.config.command) {
           throw new Error(t('mcp.stdioNeedsCommand'))
         }
-        return new StdioClientTransport({
+        const transport = new StdioClientTransport({
           command: this.config.command,
           args: this.config.args,
           env: this.config.env as Record<string, string> | undefined,
           // 显式传项目目录：宿主以线程跑 core 时进程 cwd 是宿主进程的目录，不能靠继承
           cwd: readInitialCwd(),
+          // 必须 pipe 而不是 SDK 默认的 inherit：worker_threads 与宿主共享 OS 级 fd 2，
+          // inherit 会把 MCP server 的 stderr 直接打印到 WebUI / CLI 等宿主终端
+          stderr: 'pipe',
         })
+        // 立刻消费 stderr 流（防止 64KB 管道缓冲区写满阻塞子进程），并转入 core debug 日志便于排障
+        const stderrStream = transport.stderr
+        if (stderrStream) {
+          let buf = ''
+          const MAX_BUF = 16 * 1024
+          stderrStream.on('data', (chunk: Buffer | string) => {
+            buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+            if (buf.length > MAX_BUF) buf = buf.slice(-MAX_BUF)
+            const lines = buf.split(/\r?\n/)
+            buf = lines.pop() ?? ''
+            for (const line of lines) {
+              if (line) logDebug(`[MCP:${this.config.name}] ${line}`)
+            }
+          })
+          stderrStream.on('end', () => {
+            if (buf) {
+              logDebug(`[MCP:${this.config.name}] ${buf}`)
+              buf = ''
+            }
+          })
+          stderrStream.on('error', () => { /* 忽略关闭阶段的流错误 */ })
+        }
+        return transport
+      }
 
       case 'sse':
         if (!this.config.url) {

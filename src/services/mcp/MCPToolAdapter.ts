@@ -11,12 +11,23 @@ import { normalizeImage, ImageTooLargeError } from '../../util/imageCompress'
 import { logWarn } from '../../util/log'
 import { TOOL_INTERRUPT_MSG } from '../../util/message'
 import { MAIN_AGENT_ID } from '../../manager/StateManager'
+import { getConfManager } from '../../manager/ConfManager'
+import { getTaskManager } from '../../manager/TaskManager'
 import { getEventBus } from '../../events/EventSystem'
 import type { ToolExecutionChunkData } from '../../events/types'
 import { getTimeTag } from '../../util/time'
 
 // MCP 调用超过该时长仍未返回、且 server 没报过进度，才自建一条「运行中」chunk；短调用与自报进度的调用不发
 const SLOW_CALL_NOTICE_MS = 3000
+// 主代理且允许后台任务时：空闲满该时长（无返回且无新进度）自动转后台托管，收到进度重置计时
+const FOREGROUND_IDLE_TRANSFER_MS = 60_000
+
+export interface MCPToolAdapterOptions {
+  /** 仅用于测试覆盖默认值 */
+  slowCallNoticeMs?: number
+  idleTransferMs?: number
+  bgCallTimeoutMs?: number
+}
 
 /** 工具入参的单行展示（chunk / complete / permission 共用，保证同一调用的标题一致） */
 function formatInputTitle(input?: Record<string, unknown>): string {
@@ -32,10 +43,14 @@ function formatInputTitle(input?: Record<string, unknown>): string {
 export function createMCPToolAdapter(
   client: MCPClient,
   serverName: string,
-  toolDef: MCPToolDefinition
+  toolDef: MCPToolDefinition,
+  adapterOpts?: MCPToolAdapterOptions,
 ): Tool {
   // 将 JSON Schema 转换为 Zod Schema
   const toolParams = jsonSchemaToZod(toolDef.toolParams)
+  const slowCallNoticeMs = adapterOpts?.slowCallNoticeMs ?? SLOW_CALL_NOTICE_MS
+  const idleTransferMs = adapterOpts?.idleTransferMs ?? FOREGROUND_IDLE_TRANSFER_MS
+  const bgCallTimeoutMs = adapterOpts?.bgCallTimeoutMs ?? MCPClient.BG_CALL_IDLE_TIMEOUT
 
   const tool: Tool = {
     name: `mcp__${serverName.replace(/:/g, '_')}__${toolDef.name}`,
@@ -52,14 +67,30 @@ export function createMCPToolAdapter(
     supportsInterrupt: () => true,
 
     async *call(input: z.infer<typeof toolParams>, agentContext: any) {
-      const signal: AbortSignal | undefined = agentContext?.abortController?.signal
+      const mainSignal: AbortSignal | undefined = agentContext?.abortController?.signal
+      const isMainAgent = agentContext?.agentId === MAIN_AGENT_ID
+      const disableBackground = getConfManager().getCoreConfig()?.disableBackgroundTasks ?? false
+      const canTransfer = isMainAgent && !disableBackground && getTaskManager().hasCapacity(agentContext?.sessionId)
+
+      // 独立 AbortController：前台与主对话联动（Esc 同步中断），转后台瞬间解耦（主对话中断不误杀后台 MCP）
+      const mcpAbortController = new AbortController()
+      const onMainAbort = () => mcpAbortController.abort()
+      if (mainSignal) {
+        if (mainSignal.aborted) {
+          mcpAbortController.abort()
+        } else {
+          mainSignal.addEventListener('abort', onMainAbort, { once: true })
+        }
+      }
+      const unlinkMainAbort = () => {
+        mainSignal?.removeEventListener('abort', onMainAbort)
+      }
 
       // 运行中提示只发给主代理（子代理的工具行宿主不展示）。两条来源：
-      // - server 的 notifications/progress：收到即发 chunk，内容用 server 的 message，没有就用 progress/total
-      // - 自建提示：超过 SLOW_CALL_NOTICE_MS 仍无返回也无进度才发一条，当作首条进度；server 已先报过进度就不发
-      // 三条终止路径（正常/isError → complete|error、异常或 SDK 超时 → error、中断 → complete+interrupted）
-      // 都会收口，宿主不会卡在运行中；调用结束后 finished 置位，迟到的进度不再发 chunk
-      const emitChunk = agentContext?.agentId === MAIN_AGENT_ID
+      // - server 的 notifications/progress：前台转 chunk 并重置 60s 转后台计时；转后台后改走 TaskManager 覆盖式进度
+      // - 自建提示：超过 SLOW_CALL_NOTICE_MS 仍无返回也无进度才发一条；server 已先报过进度或已转后台就不发
+      // 子代理传空回调保活（让 SDK 带 progressToken，带进度工具不被 2 分钟空闲超时误杀）
+      const emitChunk = isMainAgent
         ? (text: string) => {
             const chunkData: ToolExecutionChunkData = {
               agentId: agentContext.agentId,
@@ -72,31 +103,142 @@ export function createMCPToolAdapter(
             getEventBus().emit('tool:execution:chunk', chunkData, agentContext.sessionId)
           }
         : undefined
-      let finished = false
+
+      let mode: 'foreground' | 'background' | 'finished' = 'foreground'
       let progressSeen = false
-      const onprogress = emitChunk
-        ? (p: MCPProgress) => {
-            if (finished) return
-            progressSeen = true
-            emitChunk(p.message || (p.total !== undefined ? `${p.progress}/${p.total}` : String(p.progress)))
-          }
-        : undefined
+      let lastProgress: string | undefined
+      let bgTaskId: string | undefined
+
+      let transferResolve: (() => void) | undefined
+      const transferSignal = new Promise<void>(resolve => {
+        transferResolve = resolve
+      })
+
+      let idleTransferTimer: ReturnType<typeof setTimeout> | undefined
+      const clearIdleTransferTimer = () => {
+        if (idleTransferTimer) {
+          clearTimeout(idleTransferTimer)
+          idleTransferTimer = undefined
+        }
+      }
+
       const noticeTimer = emitChunk
         ? setTimeout(() => {
-            if (!progressSeen) emitChunk(`Calling ${serverName}/${toolDef.name}...`)
-          }, SLOW_CALL_NOTICE_MS)
+            if (mode === 'foreground' && !progressSeen) {
+              emitChunk(`Calling ${serverName}/${toolDef.name}...`)
+            }
+          }, slowCallNoticeMs)
         : undefined
 
+      const scheduleIdleTransfer = () => {
+        clearIdleTransferTimer()
+        if (!canTransfer || mode !== 'foreground') return
+        idleTransferTimer = setTimeout(() => {
+          idleTransferTimer = undefined
+          if (mode !== 'foreground' || mcpAbortController.signal.aborted) return
+          const inputTitle = formatInputTitle(input)
+          const commandLabel = inputTitle ? `${serverName}/${toolDef.name} (${inputTitle})` : `${serverName}/${toolDef.name}`
+          const taken = getTaskManager().takeoverMCPTask({
+            command: commandLabel,
+            toolUseId: agentContext?.currentToolUseID || '',
+            sessionId: agentContext?.sessionId,
+            abortController: mcpAbortController,
+            progress: lastProgress,
+          })
+          if (!taken) {
+            // 等待期间并发占满配额：不中止已执行的 MCP 调用，等下一轮空闲间隔再重试接管（有空位即转后台）
+            scheduleIdleTransfer()
+            return
+          }
+          mode = 'background'
+          bgTaskId = taken.taskId
+          unlinkMainAbort()
+          if (noticeTimer) clearTimeout(noticeTimer)
+          transferResolve?.()
+        }, idleTransferMs)
+      }
+
+      const onprogress = isMainAgent
+        ? (p: MCPProgress) => {
+            if (mode === 'finished') return
+            const text = p.message || (p.total !== undefined ? `${p.progress}/${p.total}` : String(p.progress))
+            progressSeen = true
+            lastProgress = text
+            if (mode === 'foreground') {
+              scheduleIdleTransfer()
+              emitChunk!(text)
+            } else if (mode === 'background' && bgTaskId) {
+              getTaskManager().updateTaskProgress(bgTaskId, text, p.progress, p.total)
+            }
+          }
+        : () => {}
+
+      scheduleIdleTransfer()
+
+      type CallOutcome =
+        | { kind: 'ok'; raw: MCPToolResult }
+        | { kind: 'err'; error: unknown }
+
+      const settledPromise: Promise<CallOutcome> = client.callTool(toolDef.name, input, {
+        signal: mcpAbortController.signal,
+        onprogress,
+        timeout: canTransfer ? bgCallTimeoutMs : MCPClient.CALL_IDLE_TIMEOUT,
+      }).then(
+        raw => ({ kind: 'ok' as const, raw }),
+        error => ({ kind: 'err' as const, error }),
+      )
+
+      const raceResult = canTransfer
+        ? await Promise.race([
+            settledPromise,
+            transferSignal.then(() => ({ kind: 'transferred' as const })),
+          ])
+        : await settledPromise
+
+      // 空闲超时转后台：前台立刻收口并释放主对话，后台继续等待 callTool 完成后发通知唤醒
+      if (raceResult.kind === 'transferred') {
+        const taskId = bgTaskId!
+        void settledPromise.then(async (outcome) => {
+          mode = 'finished'
+          if (outcome.kind === 'ok') {
+            const normalized = await normalizeMCPImages(outcome.raw)
+            const text = formatMCPResultText(normalized)
+            const imageBlocks = extractMCPImageBlocks(normalized)
+            const exitCode = normalized.isError === true ? 1 : 0
+            getTaskManager().finalizeMCPTask(taskId, exitCode, text, imageBlocks)
+          } else {
+            const errMsg = outcome.error instanceof Error ? outcome.error.message : String(outcome.error)
+            getTaskManager().finalizeMCPTask(taskId, 1, `MCP tool failed: ${errMsg}`)
+          }
+        })
+
+        const progressNote = lastProgress ? `\nLatest progress: ${lastProgress}` : ''
+        const transferMsg = `MCP tool "${serverName}/${toolDef.name}" moved to background after ${Math.round(idleTransferMs / 1000)}s without completion.${progressNote}\nTask ID: ${taskId}\nIt will continue running independently. You will be notified when it completes.`
+        const transferredResult: MCPToolResult = {
+          content: [{ type: 'text', text: transferMsg }],
+        }
+        yield {
+          type: 'result' as const,
+          data: transferredResult,
+          resultForAssistant: transferMsg,
+          isError: false,
+        }
+        return
+      }
+
+      // 前台收尾（正常完成 / 业务 isError / 用户中断 / 异常）
+      mode = 'finished'
+      clearIdleTransferTimer()
+      if (noticeTimer) clearTimeout(noticeTimer)
+      unlinkMainAbort()
+
       let result: MCPToolResult
-      try {
-        result = await normalizeMCPImages(await client.callTool(toolDef.name, input, { signal, onprogress }))
-      } catch (error) {
+      if (raceResult.kind === 'err') {
         // 用户中断：信号已传给 SDK，本地立即以 abort 拒绝，按正常结果返回；非中断的失败照常抛出
-        if (!signal?.aborted) throw error
+        if (!mcpAbortController.signal.aborted) throw raceResult.error
         result = { content: [], interrupted: true }
-      } finally {
-        finished = true
-        if (noticeTimer) clearTimeout(noticeTimer)
+      } else {
+        result = await normalizeMCPImages(raceResult.raw)
       }
 
       yield {
@@ -327,6 +469,21 @@ function buildMCPResultForAssistant(result: MCPToolResult): Anthropic.ToolResult
     }
     const text = formatMCPItemText(item)
     if (text) blocks.push({ type: 'text', text })
+  }
+  return blocks
+}
+
+/** 提取已归一化结果中的图片 block（供后台 MCP 结束通知直传模型，不走用户 attachments） */
+function extractMCPImageBlocks(result: MCPToolResult): Anthropic.ImageBlockParam[] {
+  const items = result.content ?? []
+  const blocks: Anthropic.ImageBlockParam[] = []
+  for (const item of items) {
+    if (isSupportedImage(item)) {
+      blocks.push({
+        type: 'image',
+        source: { type: 'base64', data: item.data!, media_type: item.mimeType as ImageMediaType },
+      })
+    }
   }
   return blocks
 }

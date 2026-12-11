@@ -93,7 +93,7 @@ afterEach(() => {
   getConfManager().updateCoreConfig({ disableBackgroundTasks: false })
 })
 
-test('同步快完成：未到空闲阈值直接返回，不转后台、不发 task:start', async () => {
+test('同步快完成：未到转后台阈值直接返回，不转后台、不发 task:start', async () => {
   const sessionId = 'sess-sync-fast'
   const { client, calls } = createFakeClient()
   const taskStarts: any[] = []
@@ -107,7 +107,7 @@ test('同步快完成：未到空闲阈值直接返回，不转后台、不发 t
 
   const tool = createMCPToolAdapter(client, 'demo', TOOL_DEF, {
     slowCallNoticeMs: 50,
-    idleTransferMs: 120,
+    foregroundTransferMs: 120,
     bgCallTimeoutMs: 5000,
   })
   const ac = new AbortController()
@@ -129,7 +129,7 @@ test('同步快完成：未到空闲阈值直接返回，不转后台、不发 t
   assert.equal(getTaskManager().getTaskList(sessionId).length, 0)
 })
 
-test('无进度长任务空闲超时自动转后台：主对话中断不误杀，完成后写文件并带图片 extraBlocks 通知', async () => {
+test('无进度长任务超时自动转后台：主对话中断不误杀，完成后带图片 extraBlocks 通知', async () => {
   const sessionId = 'sess-bg-image'
   const { client, calls } = createFakeClient()
   const taskStarts: any[] = []
@@ -153,7 +153,7 @@ test('无进度长任务空闲超时自动转后台：主对话中断不误杀�
 
   const tool = createMCPToolAdapter(client, 'design', TOOL_DEF, {
     slowCallNoticeMs: 15,
-    idleTransferMs: 60,
+    foregroundTransferMs: 60,
     bgCallTimeoutMs: 5000,
   })
   const mainAc = new AbortController()
@@ -222,7 +222,7 @@ test('后台 MCP 超长文本结果完整直出，不截断、不带 output_file
 
   const tool = createMCPToolAdapter(client, 'demo', TOOL_DEF, {
     slowCallNoticeMs: 15,
-    idleTransferMs: 40,
+    foregroundTransferMs: 40,
     bgCallTimeoutMs: 5000,
   })
   const transferOut = await runTool(tool, {}, {
@@ -242,7 +242,7 @@ test('后台 MCP 超长文本结果完整直出，不截断、不带 output_file
   assert.equal(notifications[0].includes(longText), true, '完整长文本应原样直出不截断')
 })
 
-test('带进度长任务：持续进度刷新不转后台；停报满阈值转后台后覆盖式推 task:progress 且不污染最终结果', async () => {
+test('带进度长任务：持续报进度不重置计时，总耗时满阈值照常转后台，之后覆盖式推 task:progress 且不污染最终结果', async () => {
   const sessionId = 'sess-bg-progress'
   const { client, calls } = createFakeClient()
   const chunks: any[] = []
@@ -265,7 +265,7 @@ test('带进度长任务：持续进度刷新不转后台；停报满阈值转�
 
   const tool = createMCPToolAdapter(client, 'demo', TOOL_DEF, {
     slowCallNoticeMs: 25,
-    idleTransferMs: 80,
+    foregroundTransferMs: 100,
     bgCallTimeoutMs: 5000,
   })
   const mainAc = new AbortController()
@@ -276,40 +276,52 @@ test('带进度长任务：持续进度刷新不转后台；停报满阈值转�
     currentToolUseID: 'toolu_prog',
   })
 
-  // 在阈值内持续报进度两次（间隔 45ms < 80ms）：应一直留在前台，不转后台
-  await wait(35)
-  calls[0].onprogress?.({ progress: 1, total: 5, message: 'step 1/5' })
-  await wait(45)
-  assert.equal(taskStarts.length, 0, '持续收到进度应重置空闲计时，不提前转后台')
-  calls[0].onprogress?.({ progress: 2, total: 5, message: 'step 2/5' })
+  // 每 25ms 持续上报进度（远小于 100ms 阈值）：不重置转后台计时，总耗时满 100ms 仍应自动转后台
+  let step = 0
+  let lastForegroundStep = 0
+  const progressTicker = setInterval(() => {
+    if (taskStarts.length > 0 || !calls[0]) return
+    step++
+    lastForegroundStep = step
+    calls[0].onprogress?.({ progress: step, total: 10, message: `step ${step}/10` })
+  }, 25)
+  cleanups.push(() => clearInterval(progressTicker))
 
-  // 之后超过 80ms 无新进度 → 转后台，并携带转后台前的最新进度
-  const out = await runPromise
-  assert.match(String(out.resultForAssistant), /Latest progress: step 2\/5/)
+  const out = await Promise.race([
+    runPromise,
+    wait(400).then(() => {
+      throw new Error('持续报进度不应阻止总耗时满阈值自动转后台')
+    }),
+  ])
+  clearInterval(progressTicker)
+
+  assert.ok(lastForegroundStep >= 2, `转后台前应收到多次前台进度，实际 ${lastForegroundStep}`)
+  const expectedLast = `step ${lastForegroundStep}/10`
+  assert.match(String(out.resultForAssistant), new RegExp(`Latest progress: step ${lastForegroundStep}\\/10`))
   assert.equal(taskStarts.length, 1)
-  assert.equal(taskStarts[0].progress, 'step 2/5')
+  assert.equal(taskStarts[0].progress, expectedLast)
   const taskId: string = taskStarts[0].taskId
   const chunkCountAtTransfer = chunks.length
 
   // 转后台后发新进度：不再发 tool:execution:chunk，而是覆盖更新 record.progress 并发 task:progress
-  calls[0].onprogress?.({ progress: 3, total: 5, message: 'step 3/5' })
+  calls[0].onprogress?.({ progress: 8, total: 10, message: 'step 8/10' })
   assert.equal(chunks.length, chunkCountAtTransfer, '转后台后不再发前台 chunk')
   assert.equal(progressEvents.length, 1)
-  assert.deepEqual(progressEvents[0], { taskId, progress: 'step 3/5', current: 3, total: 5 })
+  assert.deepEqual(progressEvents[0], { taskId, progress: 'step 8/10', current: 8, total: 10 })
 
   // 节流窗口内连续上报两条，应最终发出最新一条覆盖值
-  calls[0].onprogress?.({ progress: 4, total: 5, message: 'step 4/5' })
-  calls[0].onprogress?.({ progress: 5, total: 5, message: 'step 5/5' })
-  assert.equal(getTaskManager().getTaskList(sessionId)[0].progress, 'step 5/5')
+  calls[0].onprogress?.({ progress: 9, total: 10, message: 'step 9/10' })
+  calls[0].onprogress?.({ progress: 10, total: 10, message: 'step 10/10' })
+  assert.equal(getTaskManager().getTaskList(sessionId)[0].progress, 'step 10/10')
   await wait(240)
-  assert.equal(progressEvents[progressEvents.length - 1].progress, 'step 5/5')
+  assert.equal(progressEvents[progressEvents.length - 1].progress, 'step 10/10')
 
   // PeekBgJob 在 running 时返回最新一条进度（非累加）
   let peekRunning: any
   for await (const r of PeekBgJob.call({ job_id: taskId, wait: false, wait_timeout: 1000 }, { sessionId, agentId: MAIN_AGENT_ID })) {
     peekRunning = r
   }
-  assert.equal(peekRunning.data.output, 'step 5/5')
+  assert.equal(peekRunning.data.output, 'step 10/10')
 
   // 最终完成：.output 和 getTaskOutput 只有干净的最终结果，绝不混入进度文本
   calls[0].resolve({ content: [{ type: 'text', text: 'FINAL RESULT ONLY' }] })
@@ -317,7 +329,7 @@ test('带进度长任务：持续进度刷新不转后台；停报满阈值转�
 
   const finalOutput = getTaskManager().getTaskOutput(taskId)
   assert.equal(finalOutput, 'FINAL RESULT ONLY')
-  assert.equal(finalOutput.includes('step 5/5'), false)
+  assert.equal(finalOutput.includes('step 10/10'), false)
 
   let peekEnded: any
   for await (const r of PeekBgJob.call({ job_id: taskId, wait: false, wait_timeout: 1000 }, { sessionId, agentId: MAIN_AGENT_ID })) {
@@ -349,7 +361,7 @@ test('StopBgJob 停止后台 MCP 任务：触发取消信号、标 killed、不�
 
   const tool = createMCPToolAdapter(client, 'demo', TOOL_DEF, {
     slowCallNoticeMs: 20,
-    idleTransferMs: 50,
+    foregroundTransferMs: 50,
     bgCallTimeoutMs: 5000,
   })
   await runTool(tool, { seconds: 100 }, {
@@ -396,7 +408,7 @@ test('后台 MCP 异常断连或 isError 返回：流转 failed 并通知会话'
 
   const tool = createMCPToolAdapter(client, 'demo', TOOL_DEF, {
     slowCallNoticeMs: 20,
-    idleTransferMs: 50,
+    foregroundTransferMs: 50,
     bgCallTimeoutMs: 5000,
   })
   await runTool(tool, { seconds: 100 }, {
@@ -423,7 +435,7 @@ test('边界：子代理与 disableBackgroundTasks 不转后台，且子代理�
 
   const tool = createMCPToolAdapter(client, 'demo', TOOL_DEF, {
     slowCallNoticeMs: 15,
-    idleTransferMs: 40,
+    foregroundTransferMs: 40,
     bgCallTimeoutMs: 5000,
   })
 
@@ -474,7 +486,7 @@ test('边界：会话后台任务配额满（5个）时降级继续前台等待�
 
   const tool = createMCPToolAdapter(client, 'demo', TOOL_DEF, {
     slowCallNoticeMs: 15,
-    idleTransferMs: 40,
+    foregroundTransferMs: 40,
     bgCallTimeoutMs: 5000,
   })
   const p = runTool(tool, {}, {

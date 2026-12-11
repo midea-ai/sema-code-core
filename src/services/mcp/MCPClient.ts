@@ -154,7 +154,7 @@ export class MCPClient {
 
   /** 单次工具调用的空闲超时 (ms)：不可转后台场景（子代理 / disableBackgroundTasks）下的空闲超时；收到进度重新计时 */
   static readonly CALL_IDLE_TIMEOUT = 120000
-  /** 允许转后台场景下的 SDK 层兜底超时 (ms)：前台由适配器按 1 分钟空闲转后台，SDK 侧只做防僵尸连接的宽松兜底 */
+  /** 允许转后台场景下的 SDK 层兜底超时 (ms)：前台由适配器按 1 分钟总耗时转后台，SDK 侧按空闲超时（有进度重置）做防僵尸连接的宽松兜底 */
   static readonly BG_CALL_IDLE_TIMEOUT = 30 * 60 * 1000
 
   /**

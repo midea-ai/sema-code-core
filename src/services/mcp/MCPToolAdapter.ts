@@ -18,14 +18,16 @@ import type { ToolExecutionChunkData } from '../../events/types'
 import { getTimeTag } from '../../util/time'
 
 // MCP 调用超过该时长仍未返回、且 server 没报过进度，才自建一条「运行中」chunk；短调用与自报进度的调用不发
-const SLOW_CALL_NOTICE_MS = 3000
-// 主代理且允许后台任务时：空闲满该时长（无返回且无新进度）自动转后台托管，收到进度重置计时
-const FOREGROUND_IDLE_TRANSFER_MS = 60_000
+const SLOW_CALL_NOTICE_MS = 6000
+// 主代理且允许后台任务时：前台总耗时满该时长仍未完成即自动转后台托管（收到进度不重置，避免带进度长任务无限阻塞主对话）
+const FOREGROUND_TRANSFER_MS = 60_000
+// 等待期间后台任务配额占满时的接管重试间隔
+const QUOTA_RETRY_MS = 5_000
 
 export interface MCPToolAdapterOptions {
   /** 仅用于测试覆盖默认值 */
   slowCallNoticeMs?: number
-  idleTransferMs?: number
+  foregroundTransferMs?: number
   bgCallTimeoutMs?: number
 }
 
@@ -49,7 +51,7 @@ export function createMCPToolAdapter(
   // 将 JSON Schema 转换为 Zod Schema
   const toolParams = jsonSchemaToZod(toolDef.toolParams)
   const slowCallNoticeMs = adapterOpts?.slowCallNoticeMs ?? SLOW_CALL_NOTICE_MS
-  const idleTransferMs = adapterOpts?.idleTransferMs ?? FOREGROUND_IDLE_TRANSFER_MS
+  const foregroundTransferMs = adapterOpts?.foregroundTransferMs ?? FOREGROUND_TRANSFER_MS
   const bgCallTimeoutMs = adapterOpts?.bgCallTimeoutMs ?? MCPClient.BG_CALL_IDLE_TIMEOUT
 
   const tool: Tool = {
@@ -87,7 +89,7 @@ export function createMCPToolAdapter(
       }
 
       // 运行中提示只发给主代理（子代理的工具行宿主不展示）。两条来源：
-      // - server 的 notifications/progress：前台转 chunk 并重置 60s 转后台计时；转后台后改走 TaskManager 覆盖式进度
+      // - server 的 notifications/progress：前台转 chunk（不重置 60s 转后台计时，仅在 SDK 层保活防僵尸）；转后台后改走 TaskManager 覆盖式进度
       // - 自建提示：超过 SLOW_CALL_NOTICE_MS 仍无返回也无进度才发一条；server 已先报过进度或已转后台就不发
       // 子代理传空回调保活（让 SDK 带 progressToken，带进度工具不被 2 分钟空闲超时误杀）
       const emitChunk = isMainAgent
@@ -114,11 +116,11 @@ export function createMCPToolAdapter(
         transferResolve = resolve
       })
 
-      let idleTransferTimer: ReturnType<typeof setTimeout> | undefined
-      const clearIdleTransferTimer = () => {
-        if (idleTransferTimer) {
-          clearTimeout(idleTransferTimer)
-          idleTransferTimer = undefined
+      let transferTimer: ReturnType<typeof setTimeout> | undefined
+      const clearTransferTimer = () => {
+        if (transferTimer) {
+          clearTimeout(transferTimer)
+          transferTimer = undefined
         }
       }
 
@@ -130,11 +132,11 @@ export function createMCPToolAdapter(
           }, slowCallNoticeMs)
         : undefined
 
-      const scheduleIdleTransfer = () => {
-        clearIdleTransferTimer()
+      const scheduleTransfer = (delayMs: number) => {
+        clearTransferTimer()
         if (!canTransfer || mode !== 'foreground') return
-        idleTransferTimer = setTimeout(() => {
-          idleTransferTimer = undefined
+        transferTimer = setTimeout(() => {
+          transferTimer = undefined
           if (mode !== 'foreground' || mcpAbortController.signal.aborted) return
           const inputTitle = formatInputTitle(input)
           const commandLabel = inputTitle ? `${serverName}/${toolDef.name} (${inputTitle})` : `${serverName}/${toolDef.name}`
@@ -146,8 +148,8 @@ export function createMCPToolAdapter(
             progress: lastProgress,
           })
           if (!taken) {
-            // 等待期间并发占满配额：不中止已执行的 MCP 调用，等下一轮空闲间隔再重试接管（有空位即转后台）
-            scheduleIdleTransfer()
+            // 等待期间并发占满配额：不中止已执行的 MCP 调用，短暂间隔后重试接管（有空位即转后台）
+            scheduleTransfer(Math.min(foregroundTransferMs, QUOTA_RETRY_MS))
             return
           }
           mode = 'background'
@@ -155,7 +157,7 @@ export function createMCPToolAdapter(
           unlinkMainAbort()
           if (noticeTimer) clearTimeout(noticeTimer)
           transferResolve?.()
-        }, idleTransferMs)
+        }, delayMs)
       }
 
       const onprogress = isMainAgent
@@ -165,7 +167,6 @@ export function createMCPToolAdapter(
             progressSeen = true
             lastProgress = text
             if (mode === 'foreground') {
-              scheduleIdleTransfer()
               emitChunk!(text)
             } else if (mode === 'background' && bgTaskId) {
               getTaskManager().updateTaskProgress(bgTaskId, text, p.progress, p.total)
@@ -173,7 +174,7 @@ export function createMCPToolAdapter(
           }
         : () => {}
 
-      scheduleIdleTransfer()
+      scheduleTransfer(foregroundTransferMs)
 
       type CallOutcome =
         | { kind: 'ok'; raw: MCPToolResult }
@@ -195,7 +196,7 @@ export function createMCPToolAdapter(
           ])
         : await settledPromise
 
-      // 空闲超时转后台：前台立刻收口并释放主对话，后台继续等待 callTool 完成后发通知唤醒
+      // 前台超时转后台：前台立刻收口并释放主对话，后台继续等待 callTool 完成后发通知唤醒
       if (raceResult.kind === 'transferred') {
         const taskId = bgTaskId!
         void settledPromise.then(async (outcome) => {
@@ -213,7 +214,7 @@ export function createMCPToolAdapter(
         })
 
         const progressNote = lastProgress ? `\nLatest progress: ${lastProgress}` : ''
-        const transferMsg = `MCP tool "${serverName}/${toolDef.name}" moved to background after ${Math.round(idleTransferMs / 1000)}s without completion.${progressNote}\nTask ID: ${taskId}\nIt will continue running independently. You will be notified when it completes.`
+        const transferMsg = `MCP tool "${serverName}/${toolDef.name}" moved to background after ${Math.round(foregroundTransferMs / 1000)}s without completion.${progressNote}\nTask ID: ${taskId}\nIt will continue running independently. You will be notified when it completes.`
         const transferredResult: MCPToolResult = {
           content: [{ type: 'text', text: transferMsg }],
         }
@@ -228,7 +229,7 @@ export function createMCPToolAdapter(
 
       // 前台收尾（正常完成 / 业务 isError / 用户中断 / 异常）
       mode = 'finished'
-      clearIdleTransferTimer()
+      clearTransferTimer()
       if (noticeTimer) clearTimeout(noticeTimer)
       unlinkMainAbort()
 

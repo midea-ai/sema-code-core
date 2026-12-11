@@ -44,7 +44,7 @@ function summaryBreakdown(tasks: BgTaskItem[]): string {
 
 /**
  * 后台任务轻量状态条：挂在输入框正上方（与 GoalBar 共用圆角托槽），只在存在运行中后台任务时显示。
- * - 单任务：单行直显「后台任务 + 类型图标 + 标题/进度/耗时」，点击整行直接查看输出或打开子代理，右侧提供停止按钮
+ * - 单任务：单行直显「后台任务 + 类型图标 + 标题/耗时」，点击整行直接查看输出或打开子代理，右侧提供停止按钮
  * - 多任务：汇总数量与分类，点击就地展开列表（点击单条直接查看输出或打开子代理），支持单停与全部停止
  */
 export function BgTasksBar({ sessionId, tasks }: { sessionId: string; tasks: BgTaskItem[] }) {
@@ -131,7 +131,7 @@ export function BgTasksBar({ sessionId, tasks }: { sessionId: string; tasks: BgT
   const single = tasks.length === 1 ? tasks[0] : null;
   const previewContent = activePreview
     ? (activePreview.type === 'MCPTool' && previewRunning && !previewOutput
-      ? (activePreview.progress || t('bgTasks.waitingOutput'))
+      ? (activePreview.progress || '')
       : previewOutput)
     : '';
 
@@ -149,9 +149,6 @@ export function BgTasksBar({ sessionId, tasks }: { sessionId: string; tasks: BgT
               <span className="shrink-0 font-medium text-fg">{t('bgTasks.singleLabel')}</span>
               <TaskTypeIcon type={single.type} size={12} />
               <span className="truncate text-muted">{taskTitle(single)}</span>
-              {single.type === 'MCPTool' && single.progress && (
-                <span className="truncate text-[11px] text-accent/90 max-w-44">· {single.progress}</span>
-              )}
               <span className="shrink-0 tabular-nums text-[11px] text-muted/80">{formatElapsed(single.startTime, now)}</span>
             </>
           ) : (
@@ -189,9 +186,6 @@ export function BgTasksBar({ sessionId, tasks }: { sessionId: string; tasks: BgT
                   className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left">
                   <TaskTypeIcon type={task.type} size={12} />
                   <span className="truncate text-fg">{taskTitle(task)}</span>
-                  {task.type === 'MCPTool' && task.progress && (
-                    <span className="truncate text-[11px] text-accent/90 max-w-44">· {task.progress}</span>
-                  )}
                   <span className="shrink-0 tabular-nums text-[11px] text-muted/80 ml-auto pr-1">{formatElapsed(task.startTime, now)}</span>
                 </button>
                 <IconBtn title={t('bgTasks.stop')} danger disabled={stopping}
@@ -238,11 +232,6 @@ export function BgTasksBar({ sessionId, tasks }: { sessionId: string; tasks: BgT
                 </Button>
               )}
             </div>
-            {activePreview.type === 'MCPTool' && previewRunning && activePreview.progress && (
-              <div className="text-xs text-accent bg-accent/5 border border-accent/15 rounded-md px-2.5 py-1.5">
-                {activePreview.progress}
-              </div>
-            )}
             <pre className="text-xs font-mono leading-5 whitespace-pre-wrap break-words bg-black/[0.03] border border-border rounded-lg p-3 max-h-[55vh] overflow-auto text-fg">
               {previewLoading && !previewContent
                 ? t('common.loading')

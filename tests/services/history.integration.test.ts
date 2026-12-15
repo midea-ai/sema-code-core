@@ -144,6 +144,13 @@ test('/clear commit failure preserves attachments and does not emit session:clea
   assert.equal(runtime.getMessageHistory().length, 2)
 })
 
+test('/clear preserves session permissionLevel', async () => {
+  const { engine, runtime } = session('clear-preserves-permission')
+  runtime.setPermissionLevel('AutoRun')
+  await handleCommand('/clear', engine.sessionId)
+  assert.equal(runtime.getPermissionLevel(), 'AutoRun')
+})
+
 test('input retract persists empty effective history and the previous read timestamps', async () => {
   const { engine, runtime } = session('input-retract')
   let retracted = false

@@ -635,7 +635,7 @@ export class SessionRuntime {
 
     this.currentAbortController = null;
     this.systemPromptContent = null;
-    this.permissionLevel = 'Ask';
+    // permissionLevel 为会话级配置，与 agentMode 一致，/clear 与重置历史时不降级回 Ask
     this.planModeInfoSent = false;
     this.designModeInfoSent = false;
     this.foregroundAgents.clear();

@@ -195,43 +195,36 @@ export const logError = (error: unknown): void => {
   writeLog('error', message, console.error);
 };
 
+const DAILY_LOG_RE = /^\d{4}-\d{2}-\d{2}\.log$/;
+
 /**
- * 通用文件清理函数
+ * 清理普通日志文件，只保留最近指定数量的文件（按修改时间排序）
+ * 仅清理按天命名的服务日志（YYYY-MM-DD.log），不影响同目录的 latest_llm.log 等固定文件
  */
-const cleanupFiles = (dir: string, extension: string, maxFiles: number = 30): void => {
+const cleanupLogFiles = (): void => {
   try {
+    const dir = getLogsDir();
     if (!fs.existsSync(dir)) {
       return;
     }
 
-    // 读取指定扩展名的文件
     const files = fs.readdirSync(dir)
-      .filter(file => file.endsWith(extension))
+      .filter(file => DAILY_LOG_RE.test(file))
       .map(file => ({
         name: file,
         path: path.join(dir, file),
         mtime: fs.statSync(path.join(dir, file)).mtime
       }))
-      // 按修改时间降序排序（最新的在前面）
       .sort((a, b) => b.mtime.getTime() - a.mtime.getTime());
 
-    // 如果文件数量超过指定数量，删除多余的文件
-    if (files.length > maxFiles) {
-      const filesToDelete = files.slice(maxFiles);
-      for (const file of filesToDelete) {
+    if (files.length > SERVICE_LOG_FILES_RETAIN_COUNT) {
+      for (const file of files.slice(SERVICE_LOG_FILES_RETAIN_COUNT)) {
         try {
           fs.unlinkSync(file.path);
-        } catch (err) {
+        } catch {
         }
       }
     }
-  } catch (err) {
+  } catch {
   }
-};
-
-/**
- * 清理普通日志文件，只保留最近指定数量的文件（按修改时间排序）
- */
-const cleanupLogFiles = (): void => {
-  cleanupFiles(getLogsDir(), '.log', SERVICE_LOG_FILES_RETAIN_COUNT);
 };

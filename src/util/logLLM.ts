@@ -2,12 +2,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
 import * as crypto from 'crypto';
-import { nowMillis, getDayTimeString, getTimeString } from './time';
+import { nowMillis, getDayTimeString, getTimeString, getCurrentLocalTimeString } from './time';
 import { LLM_LOG_FILES_RETAIN_COUNT, TRACKS_FILES_RETAIN_COUNT, LLM_LOG_CLEANUP_INTERVAL, EVENT_LOG_FILES_RETAIN_COUNT, EVENT_LOG_CLEANUP_INTERVAL } from '../conf/config';
-import { getLLMLogsDir, getTracksDir, getEventDir } from './savePath';
+import { getLogsDir, getLLMLogsDir, getTracksDir, getEventDir } from './savePath';
 import { logError } from './log';
 import { getConfManager } from '../manager/ConfManager';
-import { appendLine, flushLinesSync } from './lineWriter';
+import { appendLine, overwriteFile, flushLinesSync } from './lineWriter';
+import { isEncryptionEnabled } from './cipher';
 
 // 清理LLM日志文件的时间间隔（毫秒）
 let lastLLMCleanupTime: number = 0;
@@ -171,13 +172,47 @@ const cleanupOrphanImages = async (cleanupStart: number): Promise<void> => {
   }
 };
 
+const LATEST_LLM_LOG_FILENAME = 'latest_llm.log';
+
+/**
+ * 获取最新一次主会话 LLM 请求快照文件路径（~/.sema/logs/latest_llm.log）
+ */
+export const getLatestLLMLogFilePath = (): string => {
+  return path.join(getLogsDir(), LATEST_LLM_LOG_FILENAME);
+};
+
+/**
+ * 覆写最新一次主会话 LLM 请求快照（仅一行，格式: [YYYY-MM-DD HH:mm:ss]{body}）
+ * 仅在 disableLLMLog 为 true 且未开启加密时写入；图片 base64 替换为体积占位，不改原对象
+ */
+const writeLatestMainLLMRequest = (body: any): void => {
+  if (isEncryptionEnabled()) return;
+  const timeStr = getCurrentLocalTimeString();
+  let bodyStr: string;
+  if (typeof body === 'string') {
+    bodyStr = body;
+  } else {
+    const payload = body && Array.isArray(body.messages)
+      ? { ...body, messages: stripImageData(body.messages) }
+      : body;
+    bodyStr = JSON.stringify(payload);
+  }
+  overwriteFile(getLatestLLMLogFilePath(), `[${timeStr}]${bodyStr}\n`);
+};
+
 /**
  * 记录LLM请求body到专门的日志文件
  * 格式: [HH:MM:SS]${body}
+ * 当 disableLLMLog 为 true 时不写全量日志；若为主会话请求且未开启加密，则覆写 ~/.sema/logs/latest_llm.log
  */
-export const logLLMRequest = (body: any, sessionId?: string): void => {
+export const logLLMRequest = (body: any, sessionId?: string, isMainSession: boolean = false): void => {
   try {
-    if (isLogDisabled('disableLLMLog')) return;
+    if (isLogDisabled('disableLLMLog')) {
+      if (isMainSession) {
+        writeLatestMainLLMRequest(body);
+      }
+      return;
+    }
     const timeStr = getTimeString(); // 使用时分秒格式
 
     const bodyStr = typeof body === 'string' ? body : JSON.stringify(externalizeImages(body));

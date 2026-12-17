@@ -22,7 +22,8 @@ Sema Core 的所有持久化数据存储在用户主目录的 `~/.sema/` 下，�
 ├── attachments/                  # 附件（粘贴文本、附图原图、生成图等）
 │   └── [uuid]/                   # 每次写入一个目录
 ├── logs/                         # 服务运行日志
-│   └── 2024-01-15.log
+│   ├── 2024-01-15.log
+│   └── latest_llm.log            # 最近一次主会话 LLM 请求快照（单行覆写）
 ├── llm_logs/                     # LLM 请求/响应原始日志
 │   └── 2024-01-15_[sessionId].log
 ├── tracks/                       # LLM 日志归档（提取最长对话）
@@ -267,7 +268,15 @@ history/-Users-dev-my-project/
 
 info 级不带调用位置（取调用栈较贵），warn / error 级带 `[file.ts:line]`。
 
-**自动清理**：最多保留最近 **7 个**日志文件（`SERVICE_LOG_FILES_RETAIN_COUNT`）。
+**自动清理**：最多保留最近 **7 个**按天命名的日志文件（`SERVICE_LOG_FILES_RETAIN_COUNT`），不清理同目录的 `latest_llm.log`。
+
+### 最新主会话 LLM 请求 `~/.sema/logs/latest_llm.log`
+
+在 `disableLLMLog` 为 `true`（缺省关闭全量日志）且未开启 `encryption` 加密时，每次**主会话**发起模型请求前覆写该文件，只保留最新一行完整请求体（图片 base64 替换为 `<image N bytes>` 占位）。快速模型、上下文压缩、子代理不会更新该文件；当 `disableLLMLog: false` 打开全量日志时也不再重复写入。格式：
+
+```
+[YYYY-MM-DD HH:mm:ss]{完整请求 body JSON}
+```
 
 ### LLM日志 `~/.sema/llm_logs/[YYYY-MM-DD]_[sessionId].log`
 

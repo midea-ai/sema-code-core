@@ -214,6 +214,7 @@ export async function queryAnthropic(
   emitChunkEvents: boolean,
   sessionId?: string,
   emitErrorEvents: boolean = true,
+  isMainSession: boolean = false,
 ): Promise<AiMessage> {
   const start = Date.now()
   const baseURL = modelProfile.baseURL || 'https://api.anthropic.com'
@@ -258,7 +259,7 @@ export async function queryAnthropic(
     requestBody.thinking = { type: 'disabled' }
   }
 
-  logLLMRequest(requestBody, sessionId)
+  logLLMRequest(requestBody, sessionId, isMainSession)
 
   // 统一使用 streamChat 处理请求（合并超时信号：整体 10min / 首包后空闲 3min 无新数据）
   const { signal: streamSignal, cleanup, touch } = withStreamTimeout(signal, sessionId, emitErrorEvents)

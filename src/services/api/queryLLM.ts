@@ -33,6 +33,8 @@ export interface QueryLLMOptions {
   disableThinking?: boolean
   /** 会话 ID，用于多会话事件隔离 */
   sessionId?: string
+  /** 是否为主会话请求（不含子代理、快速模型、压缩）；用于覆写 latest_llm.log */
+  isMainSession?: boolean
 }
 
 export async function queryLLM(
@@ -48,6 +50,7 @@ export async function queryLLM(
     disableErrorEvents = false,
     disableThinking = false,
     sessionId,
+    isMainSession = false,
   } = options
 
   // 传入 sessionId：优先命中会话级模型覆盖（createSession 的 mainModel/quickModel）
@@ -73,11 +76,11 @@ export async function queryLLM(
 
     switch (modelProfile.adapt) {
       case 'anthropic':
-        result = await queryAnthropic(requestMessages, systemPromptContent, tools, signal, modelProfile, enableThinking, emitChunkEvents, sessionId, !disableErrorEvents)
+        result = await queryAnthropic(requestMessages, systemPromptContent, tools, signal, modelProfile, enableThinking, emitChunkEvents, sessionId, !disableErrorEvents, isMainSession)
         break
       case 'openai':
       default:
-        result = await queryOpenAI(requestMessages, systemPromptContent, tools, signal, modelProfile, enableThinking, emitChunkEvents, sessionId, !disableErrorEvents)
+        result = await queryOpenAI(requestMessages, systemPromptContent, tools, signal, modelProfile, enableThinking, emitChunkEvents, sessionId, !disableErrorEvents, isMainSession)
         break
     }
 

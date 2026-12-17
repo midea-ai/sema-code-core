@@ -101,6 +101,7 @@ export async function* ReAct(
         modelPointer: agentContext.model,
         disableChunkEvents: isSubagent, // 根据上下文决定是否发送 chunk 事件
         sessionId,
+        isMainSession: !isSubagent,
       }
     )
   } catch (error) {

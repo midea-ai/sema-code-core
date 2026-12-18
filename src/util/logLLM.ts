@@ -181,35 +181,57 @@ export const getLatestLLMLogFilePath = (): string => {
   return path.join(getLogsDir(), LATEST_LLM_LOG_FILENAME);
 };
 
+// 轮内只暂存最后一次主会话请求，等轮末由 commitLatestLLMRequest 统一落盘，
+// 避免工具循环里每次模型调用都序列化并覆写一次文件
+let pendingLatestBody: any = null;
+let pendingLatestTime = '';
+let pendingLatestDirty = false;
+
 /**
- * 覆写最新一次主会话 LLM 请求快照（仅一行，格式: [YYYY-MM-DD HH:mm:ss]{body}）
- * 仅在 disableLLMLog 为 true 且未开启加密时写入；图片 base64 替换为体积占位，不改原对象
+ * 暂存主会话请求（仅内存，不落盘）。仅在 disableLLMLog 为 true 且未开启加密时生效
  */
-const writeLatestMainLLMRequest = (body: any): void => {
+const stashLatestMainLLMRequest = (body: any): void => {
   if (isEncryptionEnabled()) return;
-  const timeStr = getCurrentLocalTimeString();
-  let bodyStr: string;
-  if (typeof body === 'string') {
-    bodyStr = body;
-  } else {
-    const payload = body && Array.isArray(body.messages)
-      ? { ...body, messages: stripImageData(body.messages) }
-      : body;
-    bodyStr = JSON.stringify(payload);
+  pendingLatestBody = body;
+  pendingLatestTime = getCurrentLocalTimeString();
+  pendingLatestDirty = true;
+};
+
+/**
+ * 轮末提交：把本轮最后一次主会话请求覆写到 latest_llm.log（仅一行，格式: [YYYY-MM-DD HH:mm:ss]{body}）
+ * 本轮没发过主会话请求时不写；图片 base64 替换为体积占位，不改原对象
+ */
+export const commitLatestLLMRequest = (): void => {
+  if (!pendingLatestDirty) return;
+  pendingLatestDirty = false;
+  const body = pendingLatestBody;
+  pendingLatestBody = null;
+  try {
+    let bodyStr: string;
+    if (typeof body === 'string') {
+      bodyStr = body;
+    } else {
+      const payload = body && Array.isArray(body.messages)
+        ? { ...body, messages: stripImageData(body.messages) }
+        : body;
+      bodyStr = JSON.stringify(payload);
+    }
+    overwriteFile(getLatestLLMLogFilePath(), `[${pendingLatestTime}]${bodyStr}\n`);
+  } catch (err) {
+    logError(err);
   }
-  overwriteFile(getLatestLLMLogFilePath(), `[${timeStr}]${bodyStr}\n`);
 };
 
 /**
  * 记录LLM请求body到专门的日志文件
  * 格式: [HH:MM:SS]${body}
- * 当 disableLLMLog 为 true 时不写全量日志；若为主会话请求且未开启加密，则覆写 ~/.sema/logs/latest_llm.log
+ * 当 disableLLMLog 为 true 时不写全量日志；若为主会话请求且未开启加密，则暂存待轮末覆写 ~/.sema/logs/latest_llm.log
  */
 export const logLLMRequest = (body: any, sessionId?: string, isMainSession: boolean = false): void => {
   try {
     if (isLogDisabled('disableLLMLog')) {
       if (isMainSession) {
-        writeLatestMainLLMRequest(body);
+        stashLatestMainLLMRequest(body);
       }
       return;
     }

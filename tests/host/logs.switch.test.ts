@@ -10,7 +10,7 @@ const { project } = isolate('logs-switch')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { getConfManager } = require('../../src/manager/ConfManager') as typeof import('../../src/manager/ConfManager')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { logEvent, logLLMRequest, getLatestLLMLogFilePath } = require('../../src/util/logLLM') as typeof import('../../src/util/logLLM')
+const { logEvent, logLLMRequest, commitLatestLLMRequest, getLatestLLMLogFilePath } = require('../../src/util/logLLM') as typeof import('../../src/util/logLLM')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { flushLinesSync } = require('../../src/util/lineWriter') as typeof import('../../src/util/lineWriter')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -87,17 +87,18 @@ test('LLM 日志显式传 false 才写，运行期也能关掉', async () => {
   assert.equal(llmLines(), 1)
 })
 
-test('latest_llm.log：默认仅主会话覆写单行完整请求，图片 base64 脱敏，非主会话不写', async () => {
+test('latest_llm.log：轮内暂存，提交时只写最后一次主会话请求，图片 base64 脱敏，非主会话不写', async () => {
   await cm.setCoreConfig({ workingDir: project })
   const latestPath = getLatestLLMLogFilePath()
   if (existsSync(latestPath)) unlinkSync(latestPath)
 
-  // 非主会话（快速模型 / 压缩 / 子代理，isMainSession=false）不写
+  // 非主会话（快速模型 / 压缩 / 子代理，isMainSession=false）不暂存
   logLLMRequest({ model: 'quick', messages: [{ role: 'user', content: 'hi' }] }, 's1', false)
+  commitLatestLLMRequest()
   flushLinesSync()
   assert.equal(existsSync(latestPath), false)
 
-  // 第一次主会话调用：写入完整 body，图片 base64 替换占位且不改原对象
+  // 主会话请求只暂存不落盘；轮末提交时写入完整 body，图片 base64 替换占位且不改原对象
   const imgBody = {
     model: 'main-1',
     system: [{ type: 'text', text: 'sys' }],
@@ -112,6 +113,10 @@ test('latest_llm.log：默认仅主会话覆写单行完整请求，图片 base6
   }
   logLLMRequest(imgBody, 's1', true)
   flushLinesSync()
+  assert.equal(existsSync(latestPath), false, '轮内不落盘')
+
+  commitLatestLLMRequest()
+  flushLinesSync()
 
   assert.equal(existsSync(latestPath), true)
   const firstRaw = readFileSync(latestPath, 'utf8')
@@ -125,15 +130,22 @@ test('latest_llm.log：默认仅主会话覆写单行完整请求，图片 base6
   assert.equal(parsed1.messages[0].content[1].source.data, '<image 8 bytes>')
   assert.equal(imgBody.messages[0].content[1].source.data, 'AAAA1234', '原请求对象不被修改')
 
-  // 第二次主会话调用：覆写原文件，始终只有一行
-  logLLMRequest({ model: 'main-2', messages: [{ role: 'user', content: 'second' }] }, 's2', true)
+  // 轮内多次主会话调用（工具循环）：只提交最后一次，覆写原文件且始终只有一行
+  logLLMRequest({ model: 'main-2a', messages: [{ role: 'user', content: 'a' }] }, 's2', true)
+  logLLMRequest({ model: 'main-2b', messages: [{ role: 'user', content: 'b' }] }, 's2', true)
+  commitLatestLLMRequest()
   flushLinesSync()
 
   const secondLines = readFileSync(latestPath, 'utf8').trim().split('\n')
   assert.equal(secondLines.length, 1)
   const m2 = secondLines[0].match(/^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\](.+)$/)
   assert.ok(m2)
-  assert.equal(JSON.parse(m2[2]).model, 'main-2')
+  assert.equal(JSON.parse(m2[2]).model, 'main-2b')
+
+  // 没有新请求时重复提交不改文件
+  commitLatestLLMRequest()
+  flushLinesSync()
+  assert.equal(readFileSync(latestPath, 'utf8'), secondLines[0] + '\n')
 })
 
 test('latest_llm.log：打开全量日志（disableLLMLog=false）或开启加密时不写', async () => {
@@ -143,12 +155,14 @@ test('latest_llm.log：打开全量日志（disableLLMLog=false）或开启加�
   // disableLLMLog: false（已全量打印）不重复写 latest_llm.log
   await cm.setCoreConfig({ workingDir: project, disableLLMLog: false })
   logLLMRequest({ model: 'full', messages: [{ role: 'user', content: 'hi' }] }, 's1', true)
+  commitLatestLLMRequest()
   flushLinesSync()
   assert.equal(existsSync(latestPath), false)
 
   // 开启加密：即使 disableLLMLog 为 true 且为主会话也不落明文 latest_llm.log
   await cm.setCoreConfig({ workingDir: project, encryption: { key: KEY } })
   logLLMRequest({ model: 'enc', messages: [{ role: 'user', content: 'secret' }] }, 's1', true)
+  commitLatestLLMRequest()
   flushLinesSync()
   assert.equal(existsSync(latestPath), false)
 })

@@ -272,7 +272,7 @@ info 级不带调用位置（取调用栈较贵），warn / error 级带 `[file.
 
 ### 最新主会话 LLM 请求 `~/.sema/logs/latest_llm.log`
 
-在 `disableLLMLog` 为 `true`（缺省关闭全量日志）且未开启 `encryption` 加密时，每次**主会话**发起模型请求前覆写该文件，只保留最新一行完整请求体（图片 base64 替换为 `<image N bytes>` 占位）。快速模型、上下文压缩、子代理不会更新该文件；当 `disableLLMLog: false` 打开全量日志时也不再重复写入。格式：
+在 `disableLLMLog` 为 `true`（缺省关闭全量日志）且未开启 `encryption` 加密时，每轮对话结束时覆写该文件，内容是本轮最后一次**主会话**模型请求的完整请求体（图片 base64 替换为 `<image N bytes>` 占位），只保留最新一行。快速模型、上下文压缩、子代理不会更新该文件；当 `disableLLMLog: false` 打开全量日志时也不再重复写入。格式：
 
 ```
 [YYYY-MM-DD HH:mm:ss]{完整请求 body JSON}

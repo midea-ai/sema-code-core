@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto'
 import { statSync, unlinkSync, rmdirSync } from 'fs'
 import { dirname } from 'path'
 import { logInfo, logDebug, setLogLevel, logWarn } from '../util/log';
+import { commitLatestLLMRequest } from '../util/logLLM';
 import { getTokens } from '../util/tokens';
 import { loadHistory, saveHistory, resolveHistoryFile, closeHistory, deleteSessionHistory } from '../util/history';
 import { detectTopicInBackground } from '../util/topic';
@@ -654,6 +655,9 @@ export class SemaEngine {
         turnError = true;
       }
     } finally {
+      // 轮末把本轮最后一次主会话请求写入 latest_llm.log（本轮没发过请求时不写）
+      commitLatestLLMRequest();
+
       // 延迟清空 AbortController，确保所有中断逻辑执行完毕
       const currentAbortController = this.runtime.currentAbortController;
       if (currentAbortController === agentContext.abortController) {

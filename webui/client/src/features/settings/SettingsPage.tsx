@@ -18,6 +18,95 @@ import type { WebUISettings, BrowserControlState, PreventSleepMode } from '../..
 /** Chrome 扩展商店页（Sema Browser Control） */
 const CHROME_EXTENSION_STORE_URL = 'https://chromewebstore.google.com/detail/pjofgjgagohldpbcnkgnfjeehealejie';
 
+// ===== 系统设置页图标（取自 IDE 插件 svgIcons.tsx，与插件系统设置页同一套图形）=====
+type SvgIconProps = { size?: number; strokeWidth?: number; className?: string };
+
+function SvgIcon({ size = 16, strokeWidth = 1.7, className, children }: SvgIconProps & { children: React.ReactNode }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}>
+      {children}
+    </svg>
+  );
+}
+
+function LanguagesIcon(props: SvgIconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="m5 8 6 6" />
+      <path d="m4 14 6-6 2-3" />
+      <path d="M2 5h12" />
+      <path d="M7 2h1" />
+      <path d="m22 22-5-10-5 10" />
+      <path d="M14 18h6" />
+    </SvgIcon>
+  );
+}
+
+function SearchIcon(props: SvgIconProps) {
+  return (
+    <SvgIcon {...props}>
+      <circle cx="11" cy="11" r="7.5" />
+      <path d="m20 20-3.8-3.8" />
+    </SvgIcon>
+  );
+}
+
+function KeyboardIcon(props: SvgIconProps) {
+  return (
+    <SvgIcon {...props}>
+      <rect width="20" height="16" x="2" y="4" rx="2" />
+      <path d="M6 8h.01" />
+      <path d="M10 8h.01" />
+      <path d="M14 8h.01" />
+      <path d="M18 8h.01" />
+      <path d="M6 12h.01" />
+      <path d="M10 12h.01" />
+      <path d="M14 12h.01" />
+      <path d="M18 12h.01" />
+      <path d="M7 16h10" />
+    </SvgIcon>
+  );
+}
+
+function LayersIcon(props: SvgIconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+      <path d="m22 12.18-9.17 4.16a2 2 0 0 1-1.66 0L2 12.18" />
+      <path d="m22 17.18-9.17 4.16a2 2 0 0 1-1.66 0L2 17.18" />
+    </SvgIcon>
+  );
+}
+
+function ShieldCheckIcon(props: SvgIconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+      <path d="m9 12 2 2 4-4" />
+    </SvgIcon>
+  );
+}
+
+function ChromeLogoIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <path fill="#eb584b" d="M3 8.5A15 15 0 0 1 29 8.5H16A7.5 7.5 0 0 0 9.5 19.75Z" />
+      <path fill="#40b374" d="M3 8.5 9.5 19.75a7.5 7.5 0 0 0 13 0L16 31A15 15 0 0 1 3 8.5Z" />
+      <path fill="#f3c044" d="M16 31l6.5-11.25A7.5 7.5 0 0 0 16 8.5h13A15 15 0 0 1 16 31Z" />
+      <circle cx="16" cy="16" r="7.45" fill="#f4f6fb" />
+      <circle cx="16" cy="16" r="5.9" fill="#4186f6" />
+    </svg>
+  );
+}
+
+function ChevronDownIcon(props: SvgIconProps) {
+  return (
+    <SvgIcon {...props}>
+      <polyline points="6 9 12 15 18 9" />
+    </SvgIcon>
+  );
+}
+
 export function SettingsPage({ tab, addModel }: { tab: 'models' | 'system'; addModel?: boolean }) {
   const setView = useApp(s => s.setView);
   const sidebarCollapsed = useApp(s => s.sidebarCollapsed);
@@ -674,10 +763,11 @@ function Field({ label, hint, children }: { label: string; hint?: React.ReactNod
 
 type CoreBoolKey = 'skipFileEditPermission' | 'skipShellExecPermission' | 'skipSkillPermission' | 'skipMCPToolPermission' | 'skipFetchUrlPermission' | 'skipExternalFileReadPermission' | 'disableBackgroundTasks' | 'enableToolSearch' | 'enableInputPrediction';
 // 存 key、渲染时取文案：模块顶层调 t() 切换语言后不会更新
-const BASIC_KEYS: Array<{ key: CoreBoolKey; label: I18nKey }> = [
-  { key: 'enableToolSearch', label: 'settings.enableToolSearch' },
-  { key: 'enableInputPrediction', label: 'settings.enableInputPrediction' },
-  { key: 'disableBackgroundTasks', label: 'settings.disableBg' },
+// invert：配置键是反向语义（如 disableBackgroundTasks），界面按正向开关展示，落盘时取反
+const BASIC_KEYS: Array<{ key: CoreBoolKey; label: I18nKey; desc: I18nKey; icon: React.ReactNode; invert?: boolean }> = [
+  { key: 'enableToolSearch', label: 'settings.enableToolSearch', desc: 'settings.toolSearchDesc', icon: <SearchIcon /> },
+  { key: 'enableInputPrediction', label: 'settings.enableInputPrediction', desc: 'settings.inputPredictionDesc', icon: <KeyboardIcon /> },
+  { key: 'disableBackgroundTasks', label: 'settings.disableBg', desc: 'settings.allowBgDesc', icon: <LayersIcon />, invert: true },
 ];
 const PREVENT_SLEEP_LABELS: Record<PreventSleepMode, I18nKey> = { off: 'settings.preventSleepOff', ac: 'settings.preventSleepAc', always: 'settings.preventSleepAlways' };
 const PERMISSION_KEYS: Array<{ key: CoreBoolKey; label: I18nKey }> = [
@@ -689,6 +779,22 @@ const PERMISSION_KEYS: Array<{ key: CoreBoolKey; label: I18nKey }> = [
   { key: 'skipExternalFileReadPermission', label: 'settings.skipExternalRead' },
 ];
 
+/** 设置行：左侧「图标 + 标题 + 说明」，右侧控件（对齐 IDE 插件系统设置页的 sys-row） */
+function SettingRow({ icon, title, desc, children }: { icon?: React.ReactNode; title: React.ReactNode; desc?: React.ReactNode; children?: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-3 text-sm">
+      <div className="flex items-center gap-3 min-w-0">
+        {icon && <span className="shrink-0 flex items-center text-muted">{icon}</span>}
+        <div className="min-w-0">
+          <div className="font-medium">{title}</div>
+          {desc && <div className="mt-0.5 text-xs text-muted leading-relaxed">{desc}</div>}
+        </div>
+      </div>
+      {children != null && <div className="shrink-0 flex items-center gap-2">{children}</div>}
+    </div>
+  );
+}
+
 function SystemSettings() {
   const settings = useApp(s => s.settings);
   const save = useApp(s => s.saveSettings);
@@ -699,27 +805,27 @@ function SystemSettings() {
   const [rolePrompt, setRolePrompt] = useState(settings?.coreConfig.systemPrompt || '');
   const [savingRole, setSavingRole] = useState(false);
   useEffect(() => { setRolePrompt(settings?.coreConfig.systemPrompt || ''); }, [settings?.coreConfig.systemPrompt]);
+  // 权限设置的「跳过权限检查」默认收起，点「详细配置」展开（仅界面状态，不落盘）
+  const [permDetailsOpen, setPermDetailsOpen] = useState(false);
   if (!settings) return null;
 
   const patch = async (p: Partial<WebUISettings>) => { try { await save(p); } catch (e: any) { toast(e.message, 'error'); } };
   const defaultRules = defaultCustomRules(settings.coreConfig.lang);
-  const ToggleRow = ({ k, label }: { k: CoreBoolKey; label: I18nKey }) => (
-    <div className="flex items-center justify-between px-4 py-2.5 text-sm">
-      <span>{t(label)}</span>
-      <Toggle checked={!!settings.coreConfig[k]} onChange={v => patch({ coreConfig: { ...settings.coreConfig, [k]: v } })} />
-    </div>
-  );
 
   return (
     <div className="flex flex-col gap-6">
       <section>
         <h2 className="text-base font-semibold mb-3">{t('settings.basic')}</h2>
         <div className="rounded-lg border border-border bg-white divide-y divide-border">
-          <div className="flex items-center justify-between px-4 py-2.5 text-sm">
-            <span>{languageLabel()}</span>
+          <SettingRow icon={<LanguagesIcon />} title={languageLabel()} desc={t('settings.languageDesc')}>
             <div className="w-40"><LanguageSelect /></div>
-          </div>
-          {BASIC_KEYS.map(({ key, label }) => <ToggleRow key={key} k={key} label={label} />)}
+          </SettingRow>
+          {BASIC_KEYS.map(({ key, label, desc, icon, invert }) => (
+            <SettingRow key={key} icon={icon} title={t(label)} desc={t(desc)}>
+              <Toggle checked={invert ? !settings.coreConfig[key] : !!settings.coreConfig[key]}
+                onChange={v => patch({ coreConfig: { ...settings.coreConfig, [key]: invert ? !v : v } })} />
+            </SettingRow>
+          ))}
           {desktop && <PreventSleepRow value={settings.preventSleep || 'off'} onChange={v => patch({ preventSleep: v })} />}
         </div>
       </section>
@@ -751,14 +857,39 @@ function SystemSettings() {
         </div>
       </section>
       <section>
-        <h2 className="text-base font-semibold mb-1">{t('settings.permissions')}</h2>
-        <p className="text-xs text-muted mb-3">{t('settings.permissionsDesc')}</p>
-        <div className="rounded-lg border border-border bg-white divide-y divide-border">
-          <div className="flex items-center justify-between px-4 py-2.5 text-sm">
-            <span>{t('settings.defaultLevel')}</span>
-            <div className="w-40"><IconSelect value={settings.defaultPermissionLevel} onChange={v => patch({ defaultPermissionLevel: v as any })} options={PERMISSION_LEVELS.map(l => ({ value: l, label: l }))} /></div>
+        <h2 className="text-base font-semibold mb-3">{t('settings.permissions')}</h2>
+        <div className="rounded-lg border border-border bg-white">
+          <div className="flex items-center justify-between gap-3 flex-wrap px-4 py-3 text-sm">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="shrink-0 flex items-center text-muted"><ShieldCheckIcon /></span>
+              <span className="font-medium whitespace-nowrap">{t('settings.defaultLevel')}</span>
+              {/* 展开的下拉列表显示「档位 + 说明」，收起后只显示档位短名 */}
+              <div className="w-28">
+                <Dropdown value={settings.defaultPermissionLevel} onChange={v => patch({ defaultPermissionLevel: v as any })}
+                  options={PERMISSION_LEVELS.map(l => ({ value: l, label: t(`level.${l}` as I18nKey), desc: t(`level.${l}.desc` as I18nKey) }))}
+                  minWidth={220} className="w-full h-9 px-3 border border-border rounded-md bg-white text-fg justify-between" />
+              </div>
+            </div>
+            <button type="button" aria-expanded={permDetailsOpen} onClick={() => setPermDetailsOpen(v => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted hover:text-fg">
+              {t('settings.permDetails')}
+              <ChevronDownIcon size={14} className={cn('transition-transform', permDetailsOpen && 'rotate-180')} />
+            </button>
           </div>
-          {PERMISSION_KEYS.map(({ key, label }) => <ToggleRow key={key} k={key} label={label} />)}
+          {permDetailsOpen && (
+            <div className="px-4 py-3 border-t border-border">
+              <p className="text-xs text-muted mb-2.5">{t('settings.permSkipSubtitle')}</p>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                {PERMISSION_KEYS.map(({ key, label }) => (
+                  <label key={key} className="flex items-center gap-2 text-sm cursor-pointer select-none">
+                    <input type="checkbox" className="accent-accent" checked={!!settings.coreConfig[key]}
+                      onChange={e => patch({ coreConfig: { ...settings.coreConfig, [key]: e.target.checked } })} />
+                    <span>{t(label)}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </section>
     </div>
@@ -803,21 +934,19 @@ function BrowserControlRow() {
   };
 
   return (
-    <div className="px-4 py-2.5 text-sm">
-      <div className="flex items-center justify-between" title={t('settings.browserControlTip')}>
-        <span>{t('settings.browserControl')}</span>
-        <div className="flex items-center gap-2">
-          {busy && <Spinner />}
-          <Toggle checked={enabled} disabled={!!busy} onChange={change} />
-        </div>
-      </div>
-      {busy && <div className="mt-1 text-xs text-muted">{busy === 'enabling' ? t('settings.browserControlEnabling') : t('settings.browserControlDisabling')}</div>}
-      {!busy && enabled && (
-        <div className="mt-1 text-xs text-muted">
-          {t('settings.browserControlInstallPrefix')}
-          <a href={CHROME_EXTENSION_STORE_URL} className="text-accent hover:underline" onClick={e => { e.preventDefault(); openExternal(CHROME_EXTENSION_STORE_URL).catch(() => undefined); }}>{t('settings.browserControlInstallLink')}</a>
-        </div>
-      )}
-    </div>
+    <SettingRow
+      icon={<ChromeLogoIcon />}
+      title={t('settings.browserControl')}
+      desc={busy
+        ? (busy === 'enabling' ? t('settings.browserControlEnabling') : t('settings.browserControlDisabling'))
+        : (
+          <a href={CHROME_EXTENSION_STORE_URL} className="text-accent hover:underline" onClick={e => { e.preventDefault(); openExternal(CHROME_EXTENSION_STORE_URL).catch(() => undefined); }}>
+            {t('settings.browserControlInstallPrefix')}{t('settings.browserControlInstallLink')}
+          </a>
+        )}
+    >
+      {busy && <Spinner />}
+      <Toggle checked={enabled} disabled={!!busy} onChange={change} />
+    </SettingRow>
   );
 }

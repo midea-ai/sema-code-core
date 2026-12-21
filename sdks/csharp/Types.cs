@@ -657,6 +657,8 @@ public record SemaCoreConfig
     // ---- 持久化保护 ----
     /// <summary>会话历史、hook 会话记录、快照加密；密钥只在内存。仅构造时生效。</summary>
     [JsonPropertyName("encryption")] public EncryptionConfig? Encryption { get; init; }
+    /// <summary>单文件快照捕获上限（字节），缺省 10MB，0 为不限制；仅构造时生效。超过上限的文件不保存改前内容。</summary>
+    [JsonPropertyName("maxCheckpointBytes")] public long? MaxCheckpointBytes { get; init; }
     /// <summary>不写模型调用日志；缺省为 true（调试时传 false 打开）。支持运行期更新。</summary>
     [JsonPropertyName("disableLLMLog")] public bool? DisableLLMLog { get; init; }
     /// <summary>不写事件日志；缺省：没传 Encryption 为 false，传了为 true。支持运行期更新。</summary>

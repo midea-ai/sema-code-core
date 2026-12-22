@@ -126,6 +126,8 @@ export async function readPngAlphaStats(buffer: Buffer): Promise<PngAlphaStats |
  *  - 转码没省字节（如纯色 UI 截图）且原图未超限、无需缩放：保留原图
  */
 export async function normalizeImage(buffer: Buffer, mediaType: ImageMediaType): Promise<NormalizedImage> {
+  // 以文件头为准：调用方（历史回填、后缀与内容不符的文件、MCP 等）传入的 mediaType 可能与实际字节不一致
+  mediaType = (sniffImageType(buffer)?.mediaType as ImageMediaType | undefined) ?? mediaType
   const bytes = buffer.length
   if (mediaType === 'image/gif' || mediaType === 'image/webp') {
     if (bytes > MAX_IMAGE_BYTES) throw new ImageTooLargeError(bytes, MAX_IMAGE_BYTES)
@@ -202,7 +204,11 @@ export async function normalizeImageAttachments(attachments?: InputImageAttachme
     try {
       const original = Buffer.from(att.data, 'base64')
       const normalized = await normalizeImage(original, att.media_type as ImageMediaType)
-      result.attachments.push(normalized.data === att.data ? att : { type: 'image', data: normalized.data, media_type: normalized.media_type })
+      result.attachments.push(
+        normalized.data === att.data && normalized.media_type === att.media_type
+          ? att
+          : { type: 'image', data: normalized.data, media_type: normalized.media_type },
+      )
       result.originals.push(original)
     } catch (e) {
       logWarn(`处理图片附件失败，已忽略: ${e instanceof Error ? e.message : String(e)}`)

@@ -92,7 +92,10 @@ async function attachmentImage(sessionId: string, a: ImageAttachmentMeta): Promi
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     const data = btoa(bin);
-    return { dataUrl: `data:${a.media_type};base64,${data}`, media_type: a.media_type, data };
+    // 落盘的是原图，后缀已按真实格式命名；以响应头 Content-Type 为准，避免沿用压缩后的 a.media_type
+    const ct = res.headers.get('content-type')?.split(';')[0].trim();
+    const mediaType = ct?.startsWith('image/') ? ct : a.media_type;
+    return { dataUrl: `data:${mediaType};base64,${data}`, media_type: mediaType, data };
   } catch { return null; }
 }
 

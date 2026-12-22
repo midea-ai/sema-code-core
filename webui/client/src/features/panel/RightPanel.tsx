@@ -56,7 +56,8 @@ export function RightPanel({ sessionId, width }: { sessionId: string; width: num
     if (closing?.termId) api('DELETE', `/api/terminals/${closing.termId}`).catch(() => undefined);
     const tabs = p.tabs.filter(t => t.id !== id);
     const activeId = p.activeId === id ? tabs[tabs.length - 1]?.id : p.activeId;
-    return { ...p, tabs, activeId };
+    // 关掉最后一个标签时自动收起侧栏
+    return { ...p, tabs, activeId, collapsed: tabs.length === 0 ? true : p.collapsed };
   });
   const moveTab = (id: string, to: number) => updatePanel(sessionId, p => {
     const from = p.tabs.findIndex(t => t.id === id);

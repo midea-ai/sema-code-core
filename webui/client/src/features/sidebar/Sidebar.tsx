@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, SquarePen, Settings, CalendarClock, Blocks, ChartColumn, MessageSquare, Folder, PanelLeft, MoreHorizontal } from 'lucide-react';
+import { Plus, SquarePen, Settings, CalendarClock, Blocks, ChartColumn, MessageSquare, Folder, PanelLeft, MoreHorizontal, Palette } from 'lucide-react';
 import { useApp } from '../../store/app';
 import { useSessions } from '../../store/sessions';
 import { pendingBlocks } from '../../../../shared/transcript';
@@ -65,6 +65,8 @@ export function Sidebar({ width }: { width: number }) {
 
   // 新建项目弹窗（名称 + 可选源文件夹，覆盖原「新建 / 导入」两个入口）
   const [creating, setCreating] = useState(false);
+  // 「更多」弹出菜单锚点（收纳定时任务 / 使用情况 / 设计资源）
+  const [moreAnchor, setMoreAnchor] = useState<DOMRect | null>(null);
 
   const activeId = view.type === 'chat' ? view.sessionId : undefined;
 
@@ -145,8 +147,24 @@ export function Sidebar({ width }: { width: number }) {
         {/* 非固定入口：配置及后续新增入口，随列表一起滚动 */}
         <NavItem icon={<Settings size={15} />} label={t('sidebar.settings')} active={view.type === 'settings'} onClick={() => setView({ type: 'settings', tab: 'system' })} />
         <NavItem icon={<Blocks size={15} />} label={t('sidebar.eco')} active={view.type === 'eco'} onClick={() => setView({ type: 'eco' })} />
-        <NavItem icon={<CalendarClock size={15} />} label={t('sidebar.schedule')} active={view.type === 'schedule'} onClick={() => setView({ type: 'schedule' })} />
-        <NavItem icon={<ChartColumn size={15} />} label={t('sidebar.usage')} active={view.type === 'usage'} onClick={() => setView({ type: 'usage' })} />
+        <button
+          onClick={e => setMoreAnchor(e.currentTarget.getBoundingClientRect())}
+          className={cn('flex items-center gap-2 h-8 px-2 rounded-md text-sm w-full text-left text-fg/90 hover:bg-black/[0.05]',
+            (moreAnchor || view.type === 'schedule' || view.type === 'design' || view.type === 'usage') && 'bg-black/[0.05]')}
+        >
+          <MoreHorizontal size={15} /><span>{t('sidebar.more')}</span>
+        </button>
+        <Popover anchor={moreAnchor} onClose={() => setMoreAnchor(null)} side="right">
+          <MenuItem onClick={() => { setMoreAnchor(null); setView({ type: 'schedule' }); }}>
+            <span className="inline-flex items-center gap-2"><CalendarClock size={14} className="text-muted" />{t('sidebar.schedule')}</span>
+          </MenuItem>
+          <MenuItem onClick={() => { setMoreAnchor(null); setView({ type: 'design' }); }}>
+            <span className="inline-flex items-center gap-2"><Palette size={14} className="text-muted" />{t('sidebar.design')}</span>
+          </MenuItem>
+          <MenuItem onClick={() => { setMoreAnchor(null); setView({ type: 'usage' }); }}>
+            <span className="inline-flex items-center gap-2"><ChartColumn size={14} className="text-muted" />{t('sidebar.usage')}</span>
+          </MenuItem>
+        </Popover>
 
         {/* 项目 */}
         <SectionHeader label={t('sidebar.projects')} className="mt-2" open={projectsOpen} onToggle={() => setProjectsOpen(v => !v)} action={

@@ -144,6 +144,49 @@ export interface EcoMcpTool { name: string; description?: string }
  *  filePath 为 core 拼好的 "路径:起始行-结束行" 定位串（找不到范围时为纯路径） */
 export interface EcoMcpStatus { id: string; connectStatus: 'disconnected' | 'connecting' | 'connected' | 'error'; error?: string; filePath?: string; tools?: EcoMcpTool[] }
 
+// ==================== Design 设计资源 ====================
+
+export interface DesignSkillInfo {
+  folderName: string;
+  filePath: string;
+  name: string;
+  description: string;
+}
+
+export interface DesignSystemColor {
+  key: string;
+  value: string;
+}
+
+export interface DesignSystemInfo {
+  folderName: string;
+  filePath: string;
+  name: string;
+  description: string;
+  swatches?: DesignSystemColor[];
+  colors: DesignSystemColor[];
+}
+
+export type DesignResourceKind = 'system' | 'skill';
+
+/** DesignHub 市场卡片（仓库包维度，对齐 VSCode 插件 DesignCatalogManager） */
+export interface CatalogDesignItem {
+  id: string;
+  kind: DesignResourceKind;
+  name: string;
+  subtitle?: string;
+  description: string;
+  repo: string;
+  subPath: string;
+  repoUrl: string;
+  installed: boolean;
+  installedCount: number;
+  /** 自动一并安装的依赖包名称（来自资源 JSON 的 requires） */
+  requires?: string[];
+  /** 自动一并安装的依赖包 id，供前端同步展示安装中状态 */
+  requiresIds?: string[];
+}
+
 /** 右栏「扩展」标签：该会话目录 worker 里 core 实际生效的规则 / 记忆 / 技能 / MCP / Hooks（项目级 + 用户级 + 插件，各标层级） */
 /** 规则：core 只返回生效的一份（项目级 AGENTS.md 覆盖用户级） */
 export interface ExtRule { locate: 'user' | 'project'; filePath: string; prompt: string }

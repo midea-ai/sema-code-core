@@ -671,7 +671,7 @@ export class SessionManager extends EventEmitter {
 
   async dispatch(action: string, sid: string | undefined, payload: any): Promise<any> {
     if (action.startsWith('core.')) {
-      if (action === 'core.updateCoreConfig' || action === 'core.updateDisabledTools' || action === 'core.refreshSkills' || action === 'core.refreshMCPServerInfo') {
+      if (action === 'core.updateCoreConfig' || action === 'core.updateDisabledTools' || action === 'core.refreshSkills' || action === 'core.refreshMCPServerInfo' || action === 'core.refreshDesign') {
         // 广播到全部存活 worker（core 配置 / 内置工具黑名单 / skill 列表 / MCP 连接均为进程内状态）；持久化由 http 层落盘
         await Promise.all(this.pool.list().filter(w => w.alive).map(w => this.pool.request(w, action, undefined, payload).catch(() => null)));
         return true;

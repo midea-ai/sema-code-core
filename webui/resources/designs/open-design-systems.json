@@ -1,0 +1,14 @@
+{
+  "card": {
+    "name": "Open Design",
+    "subtitle": "152 套设计系统",
+    "description": "覆盖最全的综合设计库，包含 Apple、Airbnb、Linear 等主流品牌与通用视觉规范。",
+    "order": 10
+  },
+  "kind": "system",
+  "source": {
+    "repo": "nexu-io/open-design",
+    "ref": "b7b1fc18b5e15c70f8fc50b183a04c4325bcea8b",
+    "path": "design-systems"
+  }
+}

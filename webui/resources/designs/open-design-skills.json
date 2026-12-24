@@ -1,0 +1,15 @@
+{
+  "card": {
+    "name": "Open Design 技能集",
+    "subtitle": "169 个设计技能",
+    "description": "涵盖杂志排版、界面动效、社媒卡片、品牌提取与网页原型等多样化设计工作流。",
+    "order": 10
+  },
+  "kind": "skill",
+  "requires": ["open-design-systems"],
+  "source": {
+    "repo": "nexu-io/open-design",
+    "ref": "b7b1fc18b5e15c70f8fc50b183a04c4325bcea8b",
+    "path": "skills"
+  }
+}

@@ -9,6 +9,7 @@ import { SettingsPage } from '../features/settings/SettingsPage';
 import { SchedulePage } from '../features/schedule/SchedulePage';
 import { EcoPage } from '../features/eco/EcoPage';
 import { UsagePage } from '../features/usage/UsagePage';
+import { DesignPage } from '../features/design/DesignPage';
 import { DraftView } from '../features/chat/DraftView';
 import { DialogProvider, cn, Spinner } from '../common/ui';
 import { macTitleBar } from '../common/desktop';
@@ -80,6 +81,7 @@ export function App() {
           {view.type === 'schedule' && <SchedulePage />}
           {view.type === 'eco' && <EcoPage />}
           {view.type === 'usage' && <UsagePage />}
+          {view.type === 'design' && <DesignPage />}
           {/* 会话页常驻：最近 chatKeep 个会话的 ChatView 保持挂载（含不在会话页时），切回时滚动位置与折叠状态原样保留。
               非当前的用 visibility 隐藏而不用 display:none（Chrome 对 display:none 的滚动容器会把 scrollTop 归零）；
               不在会话页时整块绝对定位叠在当前页面之下并隐藏，不占布局。右侧面板只跟当前会话，不常驻 */}

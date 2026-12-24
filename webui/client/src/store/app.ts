@@ -21,7 +21,9 @@ export type View =
   /** 生态市场：内置技能 / MCP 资源，一键安装到用户级 */
   | { type: 'eco' }
   /** 使用情况：本机 token / 模型 / 工具 / 技能使用统计 */
-  | { type: 'usage' };
+  | { type: 'usage' }
+  /** 设计资源：设计技能 / 设计系统 / DesignHub */
+  | { type: 'design' };
 
 /** image / imageModelList：图像模型指针与列表（空串 = 不启用），旧版 core 不返回 */
 export interface ModelData { modelName: string; modelList: string[]; taskConfig: { main: string; quick: string; image?: string }; imageModelList?: string[] }
@@ -138,7 +140,7 @@ function loadPanels(): Record<string, PanelState> {
 function loadView(): View {
   try {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) || '');
-    return v && (v.type === 'chat' || v.type === 'draft' || v.type === 'schedule' || v.type === 'eco' || v.type === 'usage') ? v : { type: 'draft' };
+    return v && (v.type === 'chat' || v.type === 'draft' || v.type === 'schedule' || v.type === 'eco' || v.type === 'usage' || v.type === 'design') ? v : { type: 'draft' };
   } catch { return { type: 'draft' }; }
 }
 

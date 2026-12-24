@@ -199,6 +199,12 @@ async function handle(action: string, sessionId: string | undefined, payload: an
     case 'core.disableMCPServer': return core.disableMCPServer(p.name);
     // 生态市场装/卸 skill 后清缓存重扫（SkillsManager 有进程内缓存，否则常驻 worker 感知不到）
     case 'core.refreshSkills': await core.getSkillsInfo(true, true); return true;
+    // Design 设计资源：读用户级 ~/.sema/designs/{skills,design-systems}；装/卸后广播清缓存重扫
+    case 'core.getDesignSkillsInfo': return core.getDesignSkillsInfo(!!p.refresh);
+    case 'core.getDesignSystemsInfo': return core.getDesignSystemsInfo(!!p.refresh);
+    case 'core.refreshDesign':
+      await Promise.all([core.getDesignSkillsInfo(true), core.getDesignSystemsInfo(true)]);
+      return true;
     // 扩展标签启停 hook 后其他 worker 重读配置（HooksManager 有进程内缓存），下一次 hook 触发即按新状态
     case 'core.refreshHooks': await core.getHooksInfo(true); return true;
     // 浏览器控制开关（http/browserControl）：与 IDE 插件 BrowserControlManager 调用同一组 core 方法，均走配置 worker

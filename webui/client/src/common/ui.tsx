@@ -21,8 +21,8 @@ export function Button({ variant = 'outline', size = 'md', className, ...rest }:
 }
 
 // ---------- Portal Popover ----------
-export function Popover({ anchor, onClose, children, align = 'left', className }: {
-  anchor: DOMRect | { x: number; y: number } | null; onClose: () => void; children: React.ReactNode; align?: 'left' | 'right'; className?: string;
+export function Popover({ anchor, onClose, children, align = 'left', side = 'bottom', className }: {
+  anchor: DOMRect | { x: number; y: number } | null; onClose: () => void; children: React.ReactNode; align?: 'left' | 'right'; side?: 'bottom' | 'right'; className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -42,11 +42,19 @@ export function Popover({ anchor, onClose, children, align = 'left', className }
   const anchorBottom = isRect ? anchor.bottom : anchor.y;
   const openUp = anchorTop > vh / 2;
   const style: React.CSSProperties = { position: 'fixed', zIndex: 1300 };
-  if (openUp) { style.bottom = vh - anchorTop + 4; style.maxHeight = anchorTop - 12; }
-  else { style.top = anchorBottom + 4; style.maxHeight = vh - anchorBottom - 12; }
-  // 水平方向同样不许超出视口：左对齐限右边界，右对齐限左边界
-  if (isRect && align === 'right') { style.right = window.innerWidth - anchor.right; style.maxWidth = anchor.right - 8; }
-  else { style.left = isRect ? anchor.left : anchor.x; style.maxWidth = window.innerWidth - (style.left as number) - 8; }
+  if (side === 'right' && isRect) {
+    // 贴锚点右侧弹出（侧栏「更多」菜单）
+    style.left = anchor.right + 6;
+    style.top = anchorTop;
+    style.maxHeight = vh - anchorTop - 8;
+    style.maxWidth = window.innerWidth - anchor.right - 14;
+  } else {
+    if (openUp) { style.bottom = vh - anchorTop + 4; style.maxHeight = anchorTop - 12; }
+    else { style.top = anchorBottom + 4; style.maxHeight = vh - anchorBottom - 12; }
+    // 水平方向同样不许超出视口：左对齐限右边界，右对齐限左边界
+    if (isRect && align === 'right') { style.right = window.innerWidth - anchor.right; style.maxWidth = anchor.right - 8; }
+    else { style.left = isRect ? anchor.left : anchor.x; style.maxWidth = window.innerWidth - (style.left as number) - 8; }
+  }
   return createPortal(
     <div ref={ref} style={style}
       className={cn('bg-white border border-border rounded-lg shadow-xl p-1 min-w-40 overflow-auto', className)}>

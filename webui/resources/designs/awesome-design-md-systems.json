@@ -1,0 +1,15 @@
+{
+  "card": {
+    "name": "Awesome Design MD",
+    "subtitle": "134 套品牌官网",
+    "description": "主打真实互联网产品与知名科技公司官网风格，含 Stripe、Vercel、Supabase 等。",
+    "order": 20
+  },
+  "kind": "system",
+  "strategy": "tarball",
+  "source": {
+    "repo": "VoltAgent/awesome-design-md",
+    "ref": "f263c872e7ca1d41581cfee762df0017ce9018cc",
+    "path": "design-md"
+  }
+}

@@ -10,13 +10,10 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { logErr } from '../errlog';
 import { getSemaRootDir } from '../semaRoot';
+import { fetchGitHubDir, githubTreeUrl, parseGitHubSource, type GitHubSource } from './githubFetch';
 import type { EcoItem, EcoInstalled, EcoInstalledSkill, EcoInstalledMcp } from '../../../shared/types';
-
-const execFileP = promisify(execFile);
 
 // dist 产物为 webui/server/dist/index.js（cjs 单文件），__dirname 即 dist 目录，资源在 webui/resources；
 // 桌面版打包时把 webui/resources 拷到 desktop/dist/resources，优先取 __dirname 同级
@@ -30,27 +27,13 @@ const userSettingsFile = () => path.join(getSemaRootDir(), 'settings.json');
 /** defaultInstall = 服务端启动时自动装到用户级、升级后首次启动按安装包覆盖（见 syncDefaultSkills），仅对 skill 生效 */
 interface Card { name?: string; description?: string; category?: string; order?: number; defaultInstall?: boolean }
 /**
- * 远程技能来源：GitHub 仓库 + ref + 仓库内子目录。
- * ref 选填：不填时用 HEAD（默认分支最新，适合自己可控的仓库）；
- * 第三方仓库建议钉死 commit/tag，内容不可变、供应链可控
- */
-interface RemoteSource { repo: string; ref: string; path: string }
-/**
  * dir = 本地目录形式（resources/skills/<id>/）；source = 远程配置形式（resources/skills/<id>.json）。
  * skillName = SKILL.md frontmatter 的 name（core 按它加载/禁用，可能与安装目录名不同）：
  * 本地取 frontmatter，远程取配置的 skillName 字段，缺省回退 source.path 最后一段目录名
  */
-interface SkillRes { kind: 'skill'; id: string; card: Card; skillName: string; dir?: string; source?: RemoteSource }
+interface SkillRes { kind: 'skill'; id: string; card: Card; skillName: string; dir?: string; source?: GitHubSource }
 interface McpRes { kind: 'mcp'; id: string; card: Card; server: Record<string, unknown> }
 type Resource = SkillRes | McpRes;
-
-function parseRemoteSource(v: any): RemoteSource | null {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(v?.repo || '')) return null;
-  const ref = v?.ref == null || v.ref === '' ? 'HEAD' : v.ref;
-  if (typeof ref !== 'string' || !/^[\w./-]+$/.test(ref)) return null;
-  if (typeof v?.path !== 'string' || !v.path || v.path.includes('..')) return null;
-  return { repo: v.repo, ref, path: v.path.replace(/^\/+|\/+$/g, '') };
-}
 
 function readJson(file: string): any {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
@@ -99,7 +82,7 @@ function scanResources(): Resource[] {
       } else if (e.isFile() && e.name.endsWith('.json')) {
         // 远程配置形式：开源技能只记来源，安装时从 GitHub 拉取
         const conf = readJson(path.join(skillsRoot, e.name));
-        const source = parseRemoteSource(conf?.source);
+        const source = parseGitHubSource(conf?.source, 'HEAD');
         if (!source) continue;
         const skillName = (typeof conf.skillName === 'string' && conf.skillName.trim()) || source.path.split('/').pop() || '';
         out.push({ kind: 'skill', id: e.name.replace(/\.json$/, ''), card: conf.card || {}, source, skillName });
@@ -207,41 +190,10 @@ export function listCatalog(): EcoItem[] {
       category: r.card.category,
       skillName: r.kind === 'skill' ? r.skillName : undefined,
       repo: source?.repo,
-      repoUrl: source ? `https://github.com/${source.repo}/tree/${source.ref}/${source.path}` : undefined,
+      repoUrl: source ? githubTreeUrl(source) : undefined,
       installed: isInstalled(r),
     };
   });
-}
-
-/** 远程资源包大小上限 */
-const TARBALL_MAX = 100 * 1024 * 1024;
-
-/** 进行中的 tarball 下载：同仓库同 ref 的并行安装共享一次下载（连点同仓库多个技能只下一遍） */
-const inflightTarballs = new Map<string, Promise<Buffer>>();
-
-/** 下载 GitHub 仓库 tarball（codeload 一次请求，无 API 限流），60s 超时；按 repo@ref 去重进行中的请求 */
-function downloadTarball(source: RemoteSource): Promise<Buffer> {
-  const key = `${source.repo}@${source.ref}`;
-  const inflight = inflightTarballs.get(key);
-  if (inflight) return inflight;
-  const task = (async () => {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 60_000);
-    try {
-      const res = await fetch(`https://codeload.github.com/${source.repo}/tar.gz/${encodeURIComponent(source.ref)}`, { signal: ctl.signal, redirect: 'follow' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > TARBALL_MAX) throw new Error('资源包过大');
-      return buf;
-    } catch (e: any) {
-      throw new Error(e?.name === 'AbortError' ? '下载超时，请检查网络后重试' : `下载失败（${source.repo}）: ${e?.message || e}`);
-    } finally { clearTimeout(timer); }
-  })();
-  inflightTarballs.set(key, task);
-  // 完成即移除（成功失败都清，失败后重试会重新下载）；两参 then 避免派生出未处理的 rejection
-  const clean = () => { inflightTarballs.delete(key); };
-  task.then(clean, clean);
-  return task;
 }
 
 /**
@@ -249,28 +201,23 @@ function downloadTarball(source: RemoteSource): Promise<Buffer> {
  */
 async function fetchRemoteSkill(r: SkillRes): Promise<void> {
   const source = r.source!;
-  const tarball = await downloadTarball(source);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sema-eco-'));
   try {
-    const tarFile = path.join(tmp, 'src.tar.gz');
-    fs.writeFileSync(tarFile, tarball);
-    const out = path.join(tmp, 'out');
-    fs.mkdirSync(out);
-    // GitHub tarball 的顶层目录随 ref 变化，先从清单定位目标技能，再只解压该目录。
-    // 整包解压会在 Windows 上碰到仓库其他位置的符号链接，导致无关技能安装失败。
-    const { stdout: listing } = await execFileP('tar', ['-tzf', tarFile], { maxBuffer: 32 * 1024 * 1024 });
-    const suffix = `/${source.path}/SKILL.md`;
-    const top = listing.split(/\r?\n/)
-      .filter(entry => entry.endsWith(suffix))
-      .map(entry => entry.slice(0, -suffix.length))
-      .find(entry => !!entry && !entry.includes('/') && entry !== '.' && entry !== '..');
-    if (!top) throw new Error(`资源包中未找到 ${source.path}/SKILL.md，清单的 path 可能有误`);
-    await execFileP('tar', ['-xzf', tarFile, '-C', out, `${top}/${source.path}`]);
-    const srcDir = path.join(out, top, source.path);
+    const stageDir = path.join(tmp, 'stage');
+    await fetchGitHubDir(source, stageDir, {
+      strategy: 'tarball',
+      maxTarballBytes: 100 * 1024 * 1024,
+      selectFiles: (relFiles) => {
+        if (!relFiles.includes('SKILL.md')) {
+          throw new Error(`资源包中未找到 ${source.path}/SKILL.md，清单的 path 可能有误`);
+        }
+        return relFiles;
+      },
+    });
     const dest = userSkillDir(r.id);
     fs.rmSync(dest, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.cpSync(srcDir, dest, { recursive: true });
+    fs.cpSync(stageDir, dest, { recursive: true });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

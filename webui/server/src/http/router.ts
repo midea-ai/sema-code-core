@@ -17,6 +17,7 @@ import { savePastedText, removePastedText } from '../files/attachments';
 import { listOpenWithApps, appIconPath } from '../files/apps';
 import { gitDiffList, gitDiffFile, gitRepoCheck } from '../files/gitDiff';
 import { listCatalog, installResource, syncDefaultSkills, uninstallResource, listInstalled, toggleInstalled, removeInstalled, updateMcpConfig, updateMcpUseTools, userSkillsRoot, readUserMcp } from './ecosystem';
+import { listDesignCatalog, installDesignCatalogItem, uninstallDesignCatalogItem, userDesignsRoot } from './design';
 import { listMcpTools } from './mcpTools';
 import { BrowserControl, browserControlState } from './browserControl';
 
@@ -250,9 +251,10 @@ export class Router {
 
     // ---- 会话 ----
     // 面板类路由（文件/终端/打开等）同时服务项目草稿页：id 可为会话或项目，两者都有 workingDir。
-    // 伪作用域 ~skills：插件页「打开技能」复用文件窗口，根目录为用户级技能目录 <semaRoot>/skills
+    // 伪作用域 ~skills / ~designs：插件页与设计页「打开文件」复用文件窗口，根目录分别为 <semaRoot>/skills 与 <semaRoot>/designs
     const resolveScope = (id: string): { workingDir: string } => {
       if (id === '~skills') return { workingDir: userSkillsRoot() };
+      if (id === '~designs') return { workingDir: userDesignsRoot() };
       const rec = reg.getSession(id) || reg.getProject(id);
       if (!rec) throw new Error('会话不存在');
       return rec;
@@ -482,6 +484,40 @@ export class Router {
     // 已安装 MCP 的实时连接状态：读配置 worker（~/.sema/webui/workspace，启动即常驻）里 core 的连接信息
     this.add('GET', '/api/eco/installed/mcp/status', async () =>
       mapMcpStatus(await sm.dispatch('core.getMCPServerInfo', undefined, {})));
+    // Design 设计资源：用户级设计技能 / 设计系统 / DesignHub 市场安装与卸载
+    const refreshDesign = () => { void sm.dispatch('core.refreshDesign', undefined, {}).catch(() => null); };
+    this.add('GET', '/api/design/skills', (r) => {
+      const refresh = new URL(r.url || '/', 'http://x').searchParams.get('refresh') === '1';
+      if (refresh) refreshDesign();
+      return sm.dispatch('core.getDesignSkillsInfo', undefined, { refresh });
+    });
+    this.add('GET', '/api/design/systems', (r) => {
+      const refresh = new URL(r.url || '/', 'http://x').searchParams.get('refresh') === '1';
+      if (refresh) refreshDesign();
+      return sm.dispatch('core.getDesignSystemsInfo', undefined, { refresh });
+    });
+    this.add('GET', '/api/design/catalog', () => listDesignCatalog());
+    this.add('POST', '/api/design/install', async (_r, _s, _p, body) => {
+      const id = String(body?.id || '');
+      const r = await installDesignCatalogItem(id, !!body?.overwrite);
+      if ('needConfirm' in r) return r;
+      refreshDesign();
+      const kinds = new Set<string>(r.installedKinds);
+      const [skills, systems] = await Promise.all([
+        kinds.has('skill') ? sm.dispatch('core.getDesignSkillsInfo', undefined, { refresh: true }) : undefined,
+        kinds.has('system') ? sm.dispatch('core.getDesignSystemsInfo', undefined, { refresh: true }) : undefined,
+      ]);
+      return { catalog: listDesignCatalog(), ...(skills ? { skills } : {}), ...(systems ? { systems } : {}) };
+    });
+    this.add('POST', '/api/design/uninstall', async (_r, _s, _p, body) => {
+      const id = String(body?.id || '');
+      const kind = uninstallDesignCatalogItem(id);
+      refreshDesign();
+      const updated = kind === 'system'
+        ? { systems: await sm.dispatch('core.getDesignSystemsInfo', undefined, { refresh: true }) }
+        : { skills: await sm.dispatch('core.getDesignSkillsInfo', undefined, { refresh: true }) };
+      return { catalog: listDesignCatalog(), ...updated };
+    });
     // 浏览器控制开关：配置 worker 里装/删 skill 与 MCP，全部成功才落 enableBrowserControl；失败键保持原值，错误信息随响应返回
     const browserControl = new BrowserControl(sm);
     // 内置资源同步（后台，不阻塞启动）：

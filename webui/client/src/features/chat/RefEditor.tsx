@@ -17,7 +17,12 @@ export interface RefEditorHandle {
   focus(): void;
   /** 光标在全文中的偏移；编辑器没有焦点时返回文本末尾 */
   getCaret(): number;
+  /** 当前选区在全文中的起止偏移；编辑器没有焦点时返回末尾折叠选区 */
+  getSelection(): { start: number; end: number };
+  /** 直接从 DOM 序列化当前全文（避免输入法合成中状态滞后） */
+  getText(): string;
   setCaret(pos: number): void;
+  scrollToBottom(): void;
 }
 
 interface Props {
@@ -86,6 +91,30 @@ export const RefEditor = forwardRef<RefEditorHandle, Props>(function RefEditor(
     return serialize(pre.cloneContents()).length;
   }, [value.length]);
 
+  const getSelection = useCallback((): { start: number; end: number } => {
+    const el = root.current;
+    const len = el ? serialize(el).length : value.length;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0 || document.activeElement !== el) return { start: len, end: len };
+    const r = sel.getRangeAt(0);
+    if (!el.contains(r.startContainer) || !el.contains(r.endContainer)) return { start: len, end: len };
+    const preStart = document.createRange();
+    preStart.setStart(el, 0);
+    preStart.setEnd(r.startContainer, r.startOffset);
+    const start = serialize(preStart.cloneContents()).length;
+    if (r.collapsed) return { start, end: start };
+    const preEnd = document.createRange();
+    preEnd.setStart(el, 0);
+    preEnd.setEnd(r.endContainer, r.endOffset);
+    const end = serialize(preEnd.cloneContents()).length;
+    return start <= end ? { start, end } : { start: end, end: start };
+  }, [value.length]);
+
+  const getText = useCallback((): string => {
+    const el = root.current;
+    return el ? serialize(el) : value;
+  }, [value]);
+
   const setCaret = useCallback((pos: number) => {
     const el = root.current;
     if (!el) return;
@@ -119,8 +148,11 @@ export const RefEditor = forwardRef<RefEditorHandle, Props>(function RefEditor(
   useImperativeHandle(ref, () => ({
     focus: () => root.current?.focus(),
     getCaret,
+    getSelection,
+    getText,
     setCaret: (pos: number) => { root.current?.focus(); setCaret(pos); },
-  }), [getCaret, setCaret]);
+    scrollToBottom: () => { if (root.current) root.current.scrollTop = root.current.scrollHeight; },
+  }), [getCaret, getSelection, getText, setCaret]);
 
   // 外部改值 / 标签集合变化 → 重建；键入产生的同文本不重建。IME 组合期间不动 DOM
   useLayoutEffect(() => {

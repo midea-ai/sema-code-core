@@ -16,6 +16,7 @@ import { Router, json, sendFile } from './http/router';
 import { attachWs } from './ws/handler';
 import { TerminalManager } from './terminal/manager';
 import { attachTermWs } from './ws/terminal';
+import { MacVoiceController } from './voice/macosVoiceInput';
 import { isVizPath } from '../../shared/viz';
 import { logErr } from './errlog';
 import { startPerf } from './perf';
@@ -78,7 +79,8 @@ export function startServer(opts: StartServerOptions): Promise<ServerHandle> {
   sm.prewarmConfigWorker();
   const tm = new TerminalManager();
   sm.killTerminals = (sid) => tm.killBySession(sid);
-  const router = new Router(sm, tm);
+  const voice = new MacVoiceController();
+  const router = new Router(sm, tm, voice);
 
   // 静态资源：client 构建产物
   const CLIENT_DIST = [path.join(__dirname, '..', '..', 'client', 'dist'), path.join(__dirname, 'public')].find(p => fs.existsSync(path.join(p, 'index.html')));
@@ -149,7 +151,7 @@ export function startServer(opts: StartServerOptions): Promise<ServerHandle> {
   });
 
   const wss = new WebSocketServer({ noServer: true });
-  attachWs(wss, sm);
+  attachWs(wss, sm, voice);
   const termWss = new WebSocketServer({ noServer: true });
   attachTermWs(termWss, tm);
   server.on('upgrade', (req, socket, head) => {
@@ -176,6 +178,7 @@ export function startServer(opts: StartServerOptions): Promise<ServerHandle> {
     if (closed) return;
     closed = true;
     stopPerf();
+    voice.dispose();
     tm.killAll();
     await sm.dispose(); // 内部等待全部 worker 真正退出（5 秒超时 SIGKILL）
     // server.close() 要等所有连接断开，而浏览器的 WS 长连接不会自己断：先把 WS 与 keep-alive 连接全部关掉，

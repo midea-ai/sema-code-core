@@ -32,6 +32,12 @@ export const SERVER_EVENTS = {
   livenessUpdate: 'liveness:update',
   /** 会话状态摘要变化（处理中 / 未决交互数）：快照已释放或页面在后台时，侧栏圆点仍要准 */
   statusUpdate: 'session:status',
+  /** macOS 内置语音输入（仅推给发起听写的 WS 连接，附带 scopeKey 与 runId） */
+  voiceState: 'voice:state',
+  voicePartial: 'voice:partial',
+  voiceLevel: 'voice:level',
+  voiceFinal: 'voice:final',
+  voiceError: 'voice:error',
 } as const;
 
 /** 进程级（core.*）action：直接映射 SemaCore 同名方法 */
@@ -112,8 +118,15 @@ export const SESSION_ACTIONS = [
   'session.resumeGoal',
 ] as const;
 
+/** macOS 内置语音输入 action（进程级单例，按 WS 连接与 scopeKey/runId 归属） */
+export const VOICE_ACTIONS = [
+  'voice.start',
+  'voice.stop',
+  'voice.cancel',
+] as const;
+
 /** WS 可调用的 action（即 ws/handler 白名单）：前端 wsClient.request 以此约束，漏加白名单编译期即报错 */
-export type WsAction = typeof CORE_ACTIONS[number] | typeof PROJECT_ACTIONS[number] | typeof SESSION_ACTIONS[number];
+export type WsAction = typeof CORE_ACTIONS[number] | typeof PROJECT_ACTIONS[number] | typeof SESSION_ACTIONS[number] | typeof VOICE_ACTIONS[number];
 
 export const MAIN_AGENT_ID = 'main';
 

@@ -35,6 +35,9 @@ mac:
   # 没有证书时 electron-builder 跳过签名，afterPack 里做 ad-hoc 签名，Apple Silicon 才能启动；首次打开需「仍要打开」。
   # 公证不在打包里做：上传 Apple 走 AWS S3，国内直连经常传不上去会把打包卡死；打完包在网络通畅时单独跑 npm run notarize
   notarize: false
+  # VoiceHelper.app 已独立签名公证并带音频 entitlement，打包时禁止重签以免覆盖公证票据与权限配置
+  signIgnore:
+    - "VoiceHelper\\.app"
   target:
     - target: dmg
       arch: [arm64, x64]

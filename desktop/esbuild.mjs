@@ -67,9 +67,17 @@ fs.cpSync(CLIENT_DIST, path.join(here, 'dist', 'public'), { recursive: true });
 console.log('  dist/public  ← webui/client/dist');
 
 // server 会在 __dirname/resources 找生态市场内置资源，在 __dirname/resources/chrome 找浏览器控制的 skill 与 .mcp.json
+const RESOURCES_SRC = path.join(here, '..', 'webui', 'resources');
 const RESOURCES_DIST = path.join(here, 'dist', 'resources');
+// resources/cache 是 visualize 技能 check 脚本下载 echarts 的本机缓存（gitignore）；VoiceHelper 源码与构建脚本只在开发期用，运行时只要 VoiceHelper.app
+const RESOURCES_EXCLUDE = new Set([
+  path.join(RESOURCES_SRC, 'cache'),
+  path.join(RESOURCES_SRC, 'macos-voice-helper', 'VoiceHelper.swift'),
+  path.join(RESOURCES_SRC, 'macos-voice-helper', 'build.sh'),
+  path.join(RESOURCES_SRC, 'macos-voice-helper', 'VoiceHelper.entitlements'),
+]);
 fs.rmSync(RESOURCES_DIST, { recursive: true, force: true });
-fs.cpSync(path.join(here, '..', 'webui', 'resources'), RESOURCES_DIST, { recursive: true });
+fs.cpSync(RESOURCES_SRC, RESOURCES_DIST, { recursive: true, filter: (src) => !RESOURCES_EXCLUDE.has(src) });
 fs.cpSync(path.join(here, '..', 'chrome', '.sema'), path.join(RESOURCES_DIST, 'chrome'), { recursive: true });
 console.log('  dist/resources        ← webui/resources');
 console.log('  dist/resources/chrome ← chrome/.sema');

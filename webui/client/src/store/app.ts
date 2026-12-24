@@ -50,11 +50,13 @@ export interface PanelTab {
 }
 export interface PanelState { tabs: PanelTab[]; activeId?: string; collapsed: boolean }
 
-export interface Toast { id: number; level: 'info' | 'error' | 'warn'; text: string }
+export interface ToastAction { label: string; onClick: () => void }
+export interface Toast { id: number; level: 'info' | 'error' | 'warn'; text: string; action?: ToastAction }
 
 interface AppState {
   ready: boolean;
   platform: string;
+  voiceSupported: boolean;
   registry: Registry;
   settings: WebUISettings | null;
   status: Record<string, { state: string; pending: number }>;
@@ -80,7 +82,7 @@ interface AppState {
   markDoneUnread(sessionId: string): void;
   clearDoneUnread(sessionId: string): void;
   refreshModelData(): Promise<void>;
-  toast(text: string, level?: Toast['level']): void;
+  toast(text: string, level?: Toast['level'], action?: ToastAction): void;
   dismissToast(id: number): void;
   setSidebarCollapsed(v: boolean): void;
 
@@ -157,6 +159,7 @@ const toLiveMap = (ids?: string[]): Record<string, true> =>
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
   platform: '',
+  voiceSupported: false,
   registry: { schemaVersion: 1, projects: [], sessions: [] },
   settings: null,
   status: {},
@@ -173,10 +176,10 @@ export const useApp = create<AppState>((set, get) => ({
   doneUnread: {},
 
   async bootstrap() {
-    const data = await api<{ registry: Registry; settings: WebUISettings; status: any; liveSessions?: string[]; platform: string; homeDir?: string }>('GET', '/api/bootstrap');
+    const data = await api<{ registry: Registry; settings: WebUISettings; status: any; liveSessions?: string[]; platform: string; homeDir?: string; voiceSupported?: boolean }>('GET', '/api/bootstrap');
     setLang(data.settings.coreConfig.lang);
     setHomeDir(data.homeDir || '', data.platform === 'win32');
-    set({ registry: data.registry, settings: data.settings, status: data.status, liveSessions: toLiveMap(data.liveSessions), platform: data.platform, ready: true });
+    set({ registry: data.registry, settings: data.settings, status: data.status, liveSessions: toLiveMap(data.liveSessions), platform: data.platform, voiceSupported: !!data.voiceSupported, ready: true });
     // 恢复视图：会话已不存在则回到空
     const v = get().view;
     if (v.type === 'chat' && !data.registry.sessions.some(s => s.id === v.sessionId)) set({ view: { type: 'draft' } });
@@ -244,10 +247,11 @@ export const useApp = create<AppState>((set, get) => ({
     set({ modelData: md });
   },
 
-  toast(text, level = 'info') {
+  toast(text, level = 'info', action) {
     const id = ++toastSeq;
-    set(s => ({ toasts: [...s.toasts, { id, level, text }] }));
-    setTimeout(() => get().dismissToast(id), level === 'error' ? 8000 : 4000);
+    set(s => ({ toasts: [...s.toasts, { id, level, text, action }] }));
+    const duration = action ? 10000 : level === 'error' ? 8000 : 4000;
+    setTimeout(() => get().dismissToast(id), duration);
   },
   dismissToast(id) { set(s => ({ toasts: s.toasts.filter(t => t.id !== id) })); },
   setSidebarCollapsed(v) { set({ sidebarCollapsed: v }); },

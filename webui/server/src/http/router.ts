@@ -147,7 +147,14 @@ export function revealInFileManager(target: string) {
   return run('xdg-open', [target]);
 }
 
+const MAC_VOICE_SETTINGS_URLS = new Set([
+  'x-apple.systempreferences:com.apple.Keyboard-Settings.extension',
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition',
+]);
+
 export function openExternal(url: string) {
+  if (IS_MAC && MAC_VOICE_SETTINGS_URLS.has(url)) return run('open', [url]);
   if (!/^https?:\/\//i.test(url)) throw new Error('仅允许 http/https URL');
   if (IS_MAC) return run('open', [url]);
   if (IS_WIN) return run('cmd', ['/c', 'start', '', url]);
@@ -186,11 +193,15 @@ async function pickDirectory(): Promise<string | null> {
 export class Router {
   private routes: Route[] = [];
 
-  constructor(private sm: SessionManager, private tm?: import('../terminal/manager').TerminalManager) {
+  constructor(
+    private sm: SessionManager,
+    private tm?: import('../terminal/manager').TerminalManager,
+    private voice?: import('../voice/macosVoiceInput').MacVoiceController,
+  ) {
     const reg = sm.registry;
 
     // homeDir：前端把绝对路径缩写成 ~ 用，真值取自服务端，前端不再用正则猜 /Users、/home、C:\Users
-    this.add('GET', '/api/bootstrap', () => ({ registry: reg.snapshot(), settings: reg.getSettings(), status: sm.statusMap(), liveSessions: sm.liveSessionIds(), platform: process.platform, homeDir: os.homedir() }));
+    this.add('GET', '/api/bootstrap', () => ({ registry: reg.snapshot(), settings: reg.getSettings(), status: sm.statusMap(), liveSessions: sm.liveSessionIds(), platform: process.platform, homeDir: os.homedir(), voiceSupported: this.voice?.isSupported() ?? false }));
     this.add('GET', '/api/registry', () => reg.snapshot());
     this.add('GET', '/api/settings', () => reg.getSettings());
     this.add('PUT', '/api/settings', async (_r, _s, _p, body) => {

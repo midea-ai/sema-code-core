@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Loader2, Square } from 'lucide-react';
+import { ArrowUp, Loader2, Mic, Square, X } from 'lucide-react';
 import { useApp } from '../../store/app';
 import { useSessions, emptyDraft, type DraftPaste } from '../../store/sessions';
 import { pendingBlocks } from '../../../../shared/transcript';
@@ -20,6 +20,8 @@ import { primeStat, usePathStats } from './fileRefs';
 import { PasteChip, PASTE_CHIP_HEIGHT, PASTE_SAVE_FAILED, isLongPaste, makePastePreview } from './pasteAttachment';
 import { GoalBar } from './GoalBar';
 import { BgTasksBar } from './BgTasksBar';
+import { useVoiceInput } from './useVoiceInput';
+import { VoiceWaveform } from './VoiceWaveform';
 
 const MODES: AgentMode[] = ['Agent', 'Plan', 'Design'];
 const LEVELS = PERMISSION_LEVELS;
@@ -55,9 +57,12 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
   const modelData = useApp(s => s.modelData);
   const setView = useApp(s => s.setView);
   const toast = useApp(s => s.toast);
+  const openExternal = useApp(s => s.openExternal);
+  const voiceSupported = useApp(s => s.voiceSupported);
   const wsStatus = useApp(s => s.wsStatus);
   const openFileRef = useApp(s => s.openFileRef);
   const taRef = useRef<RefEditorHandle>(null);
+  const scrollAfterVoice = useRef(false);
   const [sending, setSending] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   // 正在进行的模型切换请求：发送前先等待落地，避免在草稿页刚切完模型就发送时带着旧模型建会话
@@ -140,6 +145,28 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
     ? (pendingDraftModel ?? modelData?.taskConfig?.main ?? '')
     : (sessionModel || modelData?.taskConfig?.main || '');
   const disabled = (isDraft ? false : !snap || pending > 0) || wsStatus !== 'open';
+  const voiceEnabled = voiceSupported;
+  const voice = useVoiceInput({
+    scopeKey: draftKey,
+    enabled: voiceEnabled,
+    disabled,
+    active,
+    editorRef: taRef,
+    getCurrentText: () => useSessions.getState().drafts[draftKey]?.text ?? '',
+    onApplyText: (text, caret, scrollToBottom) => {
+      setTrigger(null);
+      pendingCaret.current = caret;
+      scrollAfterVoice.current = scrollToBottom;
+      setDraft(draftKey, d => ({ ...d, text }));
+    },
+    onErrorToast: (message, settingsUrl) => {
+      toast(
+        message,
+        'warn',
+        settingsUrl ? { label: t('chat.voiceOpenSettings'), onClick: () => { void openExternal(settingsUrl); } } : undefined,
+      );
+    },
+  });
   const agentMode = isDraft ? draftMode : (snap?.agentMode || 'Agent');
   const permissionLevel = isDraft ? draftLevel : normalizeLevel(snap?.permissionLevel || defaultLevel);
   // Design 模式与 Agent/Plan 不同：不能在已有会话里就地切入，选中后回到新会话草稿页并预选 Design，
@@ -192,7 +219,30 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
     if (pendingCaret.current === null) return;
     const pos = Math.max(0, pendingCaret.current); pendingCaret.current = null;
     taRef.current?.setCaret(pos);
+    if (scrollAfterVoice.current) {
+      scrollAfterVoice.current = false;
+      taRef.current?.scrollToBottom();
+    }
   }, [draft.text]);
+
+  // ⌥⇧Space 快捷键切换 macOS 语音输入（避免与其他桌面助手常用的 ⌥Space 冲突）
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  useEffect(() => {
+    if (!voiceEnabled || !active) return;
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || !e.shiftKey || e.metaKey || e.ctrlKey || e.code !== 'Space') return;
+      if (e.isComposing || e.repeat) return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+      if (ae instanceof HTMLElement && ae.isContentEditable && !ae.classList.contains('ref-editor')) return;
+      e.preventDefault();
+      if (voiceRef.current.isActive) voiceRef.current.stop();
+      else if (!disabled) voiceRef.current.start();
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [voiceEnabled, active, disabled]);
 
   /** 按当前文本与光标重新判定弹层（onChange / 光标移动 / 点击时调用） */
   const updateTrigger = useCallback((text: string, caret: number) => {
@@ -206,6 +256,8 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
   /** 编辑器上报的就是完整文本与完整坐标。删除操作只更新已打开的弹层、不新开：
    * 删掉芯片后面的空格会让光标紧贴 `@path`，若此时打开 @ 选择器，该引用会被当成"正在输入"打回明文 */
   const onChange = (text: string, caret: number, deleting: boolean) => {
+    voice.stopOnManualEdit();
+    pendingCaret.current = null;
     histIdx.current = null;
     setDraft(draftKey, d => ({ ...d, text }));
     if (deleting && !trigger) return;
@@ -213,6 +265,7 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
   };
 
   const replaceRange = (start: number, end: number, insert: string) => {
+    voice.stopOnManualEdit();
     const text = draft.text.slice(0, start) + insert + draft.text.slice(end);
     pendingCaret.current = start + insert.length;
     setDraft(draftKey, d => ({ ...d, text }));
@@ -253,6 +306,7 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
+    voice.stopOnManualEdit();
     const files = Array.from(e.clipboardData.files || []);
     if (files.length) { e.preventDefault(); addFiles(files); return; }
     // 超长文本粘贴那一刻就落盘为附件文件（与会话无关，草稿页也可用），输入框显示为粘贴芯片；转存失败退回原样粘贴
@@ -282,6 +336,8 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
     const images = override ? [] : draft.images; // 面板直发的内置命令（/clear /compact）不带图片
     const pastes = override ? [] : draft.pastes;
     if ((!body && images.length === 0 && pastes.length === 0) || disabled || sending) return;
+    // 发送时结束仍在进行的语音输入，避免后续识别结果写回已清空的输入框
+    voice.stopAndCommit(true);
     // 有粘贴附件：模型收到的 input 按模板把粘贴文件以 @路径 引用；originalInput 传用户实际打的正文（没打字就是空串，不是不传）
     const text = pastes.length ? buildPasteInput(pastes, body) : body;
     const originalInput = pastes.length ? body : undefined;
@@ -318,6 +374,7 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
     const caret = taRef.current?.getCaret() ?? draft.text.length;
     // 历史里存的是 trim 过的文本：整条只有 `/<命令或技能名>` 时补一个尾随空格，光标落在空格后可直接接着敲参数
     const apply = (raw: string) => {
+      voice.stopOnManualEdit();
       const sk = matchSkillPrefix(raw);
       const text = sk && raw.length === sk.prefixLen && !/\s$/.test(raw) ? raw + ' ' : raw;
       pendingCaret.current = text.length; setDraft(draftKey, d => ({ ...d, text }));
@@ -340,6 +397,14 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing) return;
+    // 听写中或刚结束听写按 Cmd/Ctrl+Z：一次撤回整段语音内容
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
+      if (voice.isActive) voice.stopOnManualEdit();
+      if (voice.undoLastVoice(draft.text)) {
+        e.preventDefault();
+        return;
+      }
+    }
     // ghost 可见时 Tab 采纳预测（空输入时 trigger 必为 null，与补全弹层不冲突）
     if (ghost && e.key === 'Tab') {
       e.preventDefault();
@@ -369,7 +434,10 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
     }
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && historyNav(e.key)) { e.preventDefault(); histConsumed.current = true; return; }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } // Shift+Enter 由编辑器插入换行
-    if (e.key === 'Escape' && processing && sessionId) interrupt(sessionId).catch(() => undefined);
+    if (e.key === 'Escape') {
+      if (processing && sessionId) { interrupt(sessionId).catch(() => undefined); return; }
+      if (voice.isActive) { e.preventDefault(); voice.stop(); }
+    }
   };
   // 方向键/Home/End 等移动光标后重新判定（keydown 时光标还没动）
   const onKeyUp = (e: React.KeyboardEvent) => {
@@ -441,40 +509,91 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
             onChange={onChange}
             onKeyDown={onKeyDown} onKeyUp={onKeyUp} onClick={syncCaret} onBlur={closePicker} onPaste={onPaste} placeholder={ghost ? '' : t('chat.placeholder')}
             className="w-full px-3.5 pt-3.5 pb-1.5 text-sm leading-chat min-h-[52px] max-h-60 overflow-auto" />
-          {/* 底栏：左侧裸按钮 28px 等高，右侧用量 + 32px 发送键，全部垂直居中 */}
+          {/* 底栏：左侧裸按钮 28px 等高（听写期间切换为取消 + 实时声波），右侧用量 + 麦克风 + 32px 发送键，全部垂直居中 */}
           <div className="h-11 flex items-center gap-0.5 pl-2 pr-2">
-            <Dropdown value={agentMode} title={t('chat.mode')} options={(lockedDesign ? ['Design' as AgentMode] : MODES).map(m => ({
-              value: m,
-              label: m === 'Design'
-                ? <span className="inline-flex items-center gap-1.5">{t('mode.Design')}<span className="text-[9px] leading-none px-1 py-0.5 rounded bg-black/[0.06] text-muted font-medium">beta</span></span>
-                : t(`mode.${m}` as any),
-            }))}
-              onChange={changeMode} compact tone={MODE_TONE[agentMode] || NEUTRAL_TONE}
-              renderValue={v => <span>{t(`mode.${v}` as any)}</span>} />
-            <span className="mx-1 h-4 border-l border-border" />
-            <Dropdown value={currentModel} title={currentModel ? undefined : t('chat.model')} tip={currentModel || undefined} minWidth={220}
-              options={(modelData?.modelList || []).map(m => ({ value: m, label: stripProviderSuffix(m), icon: <ProviderLogo provider={parseProviderKey(m)} />, tip: m }))}
-              onChange={changeModel}
-              renderValue={v => v
-                ? <><ProviderLogo provider={parseProviderKey(v)} /><span className="max-w-44 truncate">{stripProviderSuffix(v)}</span></>
-                : <span className="text-muted">{modelData ? t('chat.noModel') : t('common.loading')}</span>}
-              footer={close => (
-                <button onClick={() => { close(); setView({ type: 'settings', tab: 'models' }); }} className="w-full text-left px-3 py-1.5 rounded hover:bg-black/[0.05] text-sm">{t('settings.manageModels')}</button>
-              )} />
-            <span className="mx-1 h-4 border-l border-border" />
-            <Dropdown value={permissionLevel} title={t('chat.permission')}
-              options={LEVELS.map(l => ({ value: l, label: t(`level.${l}` as any), desc: t(`level.${l}.desc` as any) }))}
-              onChange={changeLevel} compact tone={LEVEL_TONE[permissionLevel]}
-              renderValue={v => <span>{t(`level.${v}` as any)}</span>} />
-            <span className="flex-1" />
-            {usagePct !== null && <TokenProgress useTokens={usage!.useTokens} maxTokens={usage!.maxTokens} />}
+            {voiceEnabled && voice.isActive ? (
+              <div className="flex-1 min-w-0 flex items-center gap-2 pr-2">
+                <Tip content={disabled ? '' : t('chat.voiceCancel')}>
+                  <button
+                    type="button"
+                    onClick={voice.cancel}
+                    onMouseDown={e => e.preventDefault()}
+                    disabled={disabled}
+                    aria-label={t('chat.voiceCancel')}
+                    className="h-7 w-7 shrink-0 rounded-full flex items-center justify-center text-muted hover:text-fg hover:bg-black/[0.06] disabled:opacity-40 transition-colors"
+                  >
+                    <X size={14} />
+                  </button>
+                </Tip>
+                {voice.status === 'preparing' ? (
+                  <span className="text-xs text-muted select-none">{t('chat.voicePreparing')}</span>
+                ) : (
+                  <VoiceWaveform scopeKey={draftKey} runId={voice.activeRunId} />
+                )}
+              </div>
+            ) : (
+              <>
+                <Dropdown value={agentMode} title={t('chat.mode')} options={(lockedDesign ? ['Design' as AgentMode] : MODES).map(m => ({
+                  value: m,
+                  label: m === 'Design'
+                    ? <span className="inline-flex items-center gap-1.5">{t('mode.Design')}<span className="text-[9px] leading-none px-1 py-0.5 rounded bg-black/[0.06] text-muted font-medium">beta</span></span>
+                    : t(`mode.${m}` as any),
+                }))}
+                  onChange={changeMode} compact tone={MODE_TONE[agentMode] || NEUTRAL_TONE}
+                  renderValue={v => <span>{t(`mode.${v}` as any)}</span>} />
+                <span className="mx-1 h-4 border-l border-border" />
+                <Dropdown value={currentModel} title={currentModel ? undefined : t('chat.model')} tip={currentModel || undefined} minWidth={220}
+                  options={(modelData?.modelList || []).map(m => ({ value: m, label: stripProviderSuffix(m), icon: <ProviderLogo provider={parseProviderKey(m)} />, tip: m }))}
+                  onChange={changeModel}
+                  renderValue={v => v
+                    ? <><ProviderLogo provider={parseProviderKey(v)} /><span className="max-w-44 truncate">{stripProviderSuffix(v)}</span></>
+                    : <span className="text-muted">{modelData ? t('chat.noModel') : t('common.loading')}</span>}
+                  footer={close => (
+                    <button onClick={() => { close(); setView({ type: 'settings', tab: 'models' }); }} className="w-full text-left px-3 py-1.5 rounded hover:bg-black/[0.05] text-sm">{t('settings.manageModels')}</button>
+                  )} />
+                <span className="mx-1 h-4 border-l border-border" />
+                <Dropdown value={permissionLevel} title={t('chat.permission')}
+                  options={LEVELS.map(l => ({ value: l, label: t(`level.${l}` as any), desc: t(`level.${l}.desc` as any) }))}
+                  onChange={changeLevel} compact tone={LEVEL_TONE[permissionLevel]}
+                  renderValue={v => <span>{t(`level.${v}` as any)}</span>} />
+                <span className="flex-1" />
+                {usagePct !== null && <TokenProgress useTokens={usage!.useTokens} maxTokens={usage!.maxTokens} />}
+              </>
+            )}
+            {voiceEnabled && (voice.isActive ? (
+              <Tip content={disabled ? '' : (voice.status === 'preparing' ? t('common.loading') : t('chat.voiceStop'))} align="right">
+                <button
+                  type="button"
+                  onClick={voice.stop}
+                  onMouseDown={e => e.preventDefault()}
+                  disabled={disabled || voice.status === 'stopping'}
+                  aria-label={t('chat.voiceStop')}
+                  className="h-8 w-8 rounded-md flex items-center justify-center bg-black/[0.06] hover:bg-black/[0.1] text-fg disabled:opacity-40 transition-colors"
+                >
+                  <Square size={11} fill="currentColor" />
+                </button>
+              </Tip>
+            ) : (
+              <Tip content={disabled ? '' : t('chat.voiceStart')} align="right">
+                <button
+                  type="button"
+                  onClick={voice.start}
+                  onMouseDown={e => e.preventDefault()}
+                  disabled={disabled}
+                  aria-label={t('chat.voiceStart')}
+                  className="h-8 w-8 rounded-md flex items-center justify-center text-muted hover:text-fg hover:bg-black/[0.06] disabled:opacity-40 transition-colors"
+                >
+                  <Mic size={16} />
+                </button>
+              </Tip>
+            ))}
             {processing ? (
               <button onClick={() => interrupt(sessionId!).catch(e => toast(e.message, 'error'))} title={t('chat.stop')}
                 className="h-8 w-8 rounded-full bg-primary hover:bg-black text-white flex items-center justify-center"><Square size={12} fill="currentColor" /></button>
             ) : (
               /* 草稿页首条消息要先建会话（含拉起 worker，冷启动可达数秒），期间按钮转圈给反馈 */
               <button onClick={() => doSend()} disabled={disabled || sending || (!draft.text.trim() && !draft.images.length && !draft.pastes.length)} title={t('chat.send')}
-                className="h-8 w-8 rounded-full flex items-center justify-center transition-colors bg-primary hover:bg-black text-white disabled:bg-black/[0.08] disabled:text-muted/60 disabled:cursor-default">
+                className="h-8 w-8 rounded-full flex items-center justify-center transition-colors bg-primary hover:bg-black text-white disabled:bg-primary/35 disabled:text-white/90 disabled:cursor-default">
                 {sending ? <Loader2 size={16} className="animate-spin" /> : <ArrowUp size={16} strokeWidth={2.25} />}
               </button>
             )}
@@ -498,7 +617,7 @@ function TokenProgress({ useTokens, maxTokens }: { useTokens: number; maxTokens:
   </>;
   return (
     <Tip content={tip} align="right">
-      <div className="group flex items-center gap-1 h-7 px-1.5 mr-1.5 rounded-md select-none hover:bg-black/[0.04]">
+      <div className="group flex items-center gap-1 h-7 px-1.5 rounded-md select-none hover:bg-black/[0.04]">
         <span className={cn('text-[11px] tabular-nums tracking-wide', text, low && 'hidden group-hover:inline')}>{pct.toFixed(1)}%</span>
         <svg viewBox="0 0 36 36" className="w-3.5 h-3.5 -rotate-90 shrink-0">
           <circle cx="18" cy="18" r="15.5" fill="none" strokeWidth="3.5" className="stroke-black/10" />

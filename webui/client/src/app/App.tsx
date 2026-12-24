@@ -137,9 +137,18 @@ function Toasts() {
     <div className="fixed bottom-4 right-4 z-[1200] flex flex-col gap-2 max-w-sm">
       {toasts.map(tt => (
         <div key={tt.id} onClick={() => dismiss(tt.id)}
-          className={cn('px-3 py-2 rounded-lg shadow-lg text-sm border cursor-pointer',
-            tt.level === 'error' ? 'bg-danger/15 border-danger/40 text-fg' : tt.level === 'warn' ? 'bg-warn/15 border-warn/40' : 'bg-white border-border')}>
-          {tt.text}
+          className={cn('px-3 py-2 rounded-lg shadow-lg text-sm border cursor-pointer flex items-center gap-2.5',
+            tt.level === 'error' ? 'bg-danger/15 border-danger/40 text-fg' : tt.level === 'warn' ? 'bg-warn/15 border-warn/40 bg-white text-fg' : 'bg-white border-border')}>
+          <span className="flex-1 min-w-0">{tt.text}</span>
+          {tt.action && (
+            <button
+              type="button"
+              onClick={e => { e.stopPropagation(); tt.action!.onClick(); dismiss(tt.id); }}
+              className="shrink-0 px-2 py-0.5 rounded bg-black/[0.07] hover:bg-black/[0.12] text-xs font-medium text-fg"
+            >
+              {tt.action.label}
+            </button>
+          )}
         </div>
       ))}
     </div>

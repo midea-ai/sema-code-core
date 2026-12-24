@@ -4,13 +4,14 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { IncomingMessage } from 'http';
 import { SessionManager, Subscriber } from '../sessions';
+import { MacVoiceController } from '../voice/macosVoiceInput';
 import { perfBytes } from '../perf';
-import { CORE_ACTIONS, PROJECT_ACTIONS, SESSION_ACTIONS } from '../../../shared/protocol';
+import { CORE_ACTIONS, PROJECT_ACTIONS, SESSION_ACTIONS, VOICE_ACTIONS } from '../../../shared/protocol';
 import type { ReqFrame } from '../../../shared/types';
 
-const ALLOWED = new Set<string>([...CORE_ACTIONS, ...PROJECT_ACTIONS, ...SESSION_ACTIONS]);
+const ALLOWED = new Set<string>([...CORE_ACTIONS, ...PROJECT_ACTIONS, ...SESSION_ACTIONS, ...VOICE_ACTIONS]);
 
-export function attachWs(wss: WebSocketServer, sm: SessionManager) {
+export function attachWs(wss: WebSocketServer, sm: SessionManager, voice?: MacVoiceController) {
   wss.on('connection', (ws: WebSocket, _req: IncomingMessage) => {
     const sub: Subscriber = {
       send: (frame) => {
@@ -40,6 +41,24 @@ export function attachWs(wss: WebSocketServer, sm: SessionManager) {
           reply(true, true);
           return;
         }
+        if (frame.action === 'voice.start') {
+          const scopeKey = String(frame.payload?.scopeKey || frame.sessionId || '');
+          const runId = typeof frame.payload?.runId === 'string' ? frame.payload.runId : undefined;
+          reply(true, voice ? voice.start(sub, scopeKey, runId) : false);
+          return;
+        }
+        if (frame.action === 'voice.stop') {
+          const scopeKey = typeof frame.payload?.scopeKey === 'string' ? frame.payload.scopeKey : frame.sessionId;
+          const runId = typeof frame.payload?.runId === 'string' ? frame.payload.runId : undefined;
+          reply(true, voice ? voice.stop(sub, scopeKey, runId) : false);
+          return;
+        }
+        if (frame.action === 'voice.cancel') {
+          const scopeKey = typeof frame.payload?.scopeKey === 'string' ? frame.payload.scopeKey : frame.sessionId;
+          const runId = typeof frame.payload?.runId === 'string' ? frame.payload.runId : undefined;
+          reply(true, voice ? voice.cancel(sub, scopeKey, runId) : false);
+          return;
+        }
         const data = await sm.dispatch(frame.action, frame.sessionId, frame.payload);
         reply(true, data);
       } catch (e: any) {
@@ -48,6 +67,7 @@ export function attachWs(wss: WebSocketServer, sm: SessionManager) {
     });
 
     ws.on('close', () => {
+      voice?.onSubscriberClose(sub);
       sm.globalSubscribers.delete(sub);
       sm.unsubscribe(sub);
     });

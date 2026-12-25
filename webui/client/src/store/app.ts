@@ -213,6 +213,20 @@ export const useApp = create<AppState>((set, get) => ({
         set(s => ({ cronUpdates: { ...s.cronUpdates, [dir]: (s.cronUpdates[dir] || 0) + 1 } }));
       }
       else if (frame.event === 'mcp:server:status') set(s => ({ mcpStatusUpdate: s.mcpStatusUpdate + 1 }));
+      else if (frame.event === SERVER_EVENTS.handoffCreated) {
+        const { sourceSessionId, targetSessionId } = (frame.data || {}) as { sourceSessionId?: string; targetSessionId?: string };
+        if (targetSessionId) {
+          const curView = get().view;
+          if (curView.type === 'chat' && curView.sessionId === sourceSessionId) {
+            get().setView({ type: 'chat', sessionId: targetSessionId });
+          } else {
+            get().toast(t('chat.handoff.createdNotice'), 'info', {
+              label: t('chat.handoff.openNewSession'),
+              onClick: () => get().setView({ type: 'chat', sessionId: targetSessionId }),
+            });
+          }
+        }
+      }
     });
     wsClient.onOpen(() => {
       const tryLoad = (n: number) => get().refreshModelData().catch(e => {

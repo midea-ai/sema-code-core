@@ -8,6 +8,7 @@ import { api } from '../../api/http';
 import { wsClient } from '../../api/ws';
 import { cn } from '../../common/ui';
 import { t } from '../../i18n';
+import { HANDOFF_COMMAND } from '../../../../shared/handoff';
 import type { CommandsInfo, FileSearchItem, SlashItem } from '../../../../shared/types';
 import { SkillLabel, commandDisplayOf, displayDesc, displayName, skillDisplayOf, skillDisplayOrder } from './skillDisplay';
 
@@ -81,41 +82,50 @@ export function useFileSearch(scope: PickerScope, query: string | null): { items
   return { items, loading };
 }
 
-const BUILTIN_COMMANDS: SlashItem[] = [
-  { name: 'clear', description: t('chat.commands.clear'), category: 'command', send: true },
-  { name: 'compact', description: t('chat.commands.compact'), category: 'command', send: true },
-  { name: 'quickchat', description: t('chat.commands.quickchat'), category: 'command' },
-  { name: 'goal', description: t('chat.commands.goal'), category: 'command' },
-];
+function getBuiltinCommands(allowHandoff: boolean): SlashItem[] {
+  return [
+    { name: 'clear', description: t('chat.commands.clear'), category: 'command', send: true },
+    { name: 'compact', description: t('chat.commands.compact'), category: 'command', send: true },
+    ...(allowHandoff ? [{ name: HANDOFF_COMMAND, description: t('chat.commands.handoff'), category: 'command' as const }] : []),
+    { name: 'quickchat', description: t('chat.commands.quickchat'), category: 'command' },
+    { name: 'goal', description: t('chat.commands.goal'), category: 'command' },
+  ];
+}
 
-const commandsCache = new Map<string, SlashItem[]>();
+const commandsInfoCache = new Map<string, CommandsInfo>();
+
+function mergeCommands(info: CommandsInfo | undefined, allowHandoff: boolean): SlashItem[] {
+  const builtins = getBuiltinCommands(allowHandoff);
+  if (!info) return builtins;
+  const custom = (info.commands || []).filter(c => !builtins.some(b => b.name === c.name));
+  // 扁平顺序须与面板分组顺序（CATEGORY_ORDER）一致，键盘 ↑↓ 才与视觉一致；有显示映射的技能按 SKILL_DISPLAY 顺序排在技能组最前
+  const skills = [...(info.skills || [])].sort((a, b) => skillDisplayOrder(a.name) - skillDisplayOrder(b.name));
+  return [...skills, ...(info.agents || []), ...builtins, ...custom];
+}
 
 /** 命令清单：会话走该会话 worker（含项目级 .sema），项目草稿页走该项目 worker，无项目草稿走配置 worker（用户级占位）；打开面板时刷新，先显缓存 */
-export function useCommands(scope: PickerScope, active: boolean): { items: SlashItem[]; loading: boolean } {
+export function useCommands(scope: PickerScope, active: boolean, allowHandoff = false): { items: SlashItem[]; loading: boolean } {
   const key = scopeKey(scope) || 'global';
-  const [items, setItems] = useState<SlashItem[]>(() => commandsCache.get(key) || BUILTIN_COMMANDS);
+  const [info, setInfo] = useState<CommandsInfo | undefined>(() => commandsInfoCache.get(key));
   const [loading, setLoading] = useState(false);
-  useEffect(() => { setItems(commandsCache.get(key) || BUILTIN_COMMANDS); }, [key]);
+  useEffect(() => { setInfo(commandsInfoCache.get(key)); }, [key]);
   useEffect(() => {
     if (!active || wsClient.status !== 'open') return;
     let alive = true;
-    setLoading(!commandsCache.has(key));
+    setLoading(!commandsInfoCache.has(key));
     const req = scope.sessionId
       ? wsClient.request<CommandsInfo>('session.getCommandsInfo', scope.sessionId, {})
       : scope.projectId
         ? wsClient.request<CommandsInfo>('project.getCommandsInfo', undefined, { projectId: scope.projectId })
         : wsClient.request<CommandsInfo>('core.getCommandsInfo', undefined, {});
-    req.then(info => {
-      const custom = (info.commands || []).filter(c => !BUILTIN_COMMANDS.some(b => b.name === c.name));
-      // 扁平顺序须与面板分组顺序（CATEGORY_ORDER）一致，键盘 ↑↓ 才与视觉一致；有显示映射的技能按 SKILL_DISPLAY 顺序排在技能组最前
-      const skills = [...(info.skills || [])].sort((a, b) => skillDisplayOrder(a.name) - skillDisplayOrder(b.name));
-      const all = [...skills, ...(info.agents || []), ...BUILTIN_COMMANDS, ...custom];
-      commandsCache.set(key, all);
-      if (alive) setItems(all);
+    req.then(nextInfo => {
+      commandsInfoCache.set(key, nextInfo);
+      if (alive) setInfo(nextInfo);
     }).catch(() => undefined).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, key]);
+  const items = useMemo(() => mergeCommands(info, allowHandoff), [info, allowHandoff]);
   return { items, loading };
 }
 

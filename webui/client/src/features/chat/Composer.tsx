@@ -3,6 +3,7 @@ import { ArrowUp, Loader2, Mic, Square, X } from 'lucide-react';
 import { useApp } from '../../store/app';
 import { useSessions, emptyDraft, type DraftPaste } from '../../store/sessions';
 import { pendingBlocks } from '../../../../shared/transcript';
+import { HANDOFF_COMMAND, parseHandoffCommand } from '../../../../shared/handoff';
 import { buildPasteInput } from '../../../../shared/paste';
 import { wsClient } from '../../api/ws';
 import { api } from '../../api/http';
@@ -20,6 +21,7 @@ import { primeStat, usePathStats } from './fileRefs';
 import { PasteChip, PASTE_CHIP_HEIGHT, PASTE_SAVE_FAILED, isLongPaste, makePastePreview } from './pasteAttachment';
 import { GoalBar } from './GoalBar';
 import { BgTasksBar } from './BgTasksBar';
+import { ContextHandoffBanner } from './ContextHandoffBanner';
 import { useVoiceInput } from './useVoiceInput';
 import { VoiceWaveform } from './VoiceWaveform';
 
@@ -54,6 +56,9 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
   const setAgentMode = useSessions(s => s.setAgentMode);
   const setPermissionLevel = useSessions(s => s.setPermissionLevel);
   const setModel = useSessions(s => s.setModel);
+  const dismissHandoffBanner = useSessions(s => s.dismissHandoffBanner);
+  const sessionRecord = useApp(s => sessionId ? s.registry.sessions.find(x => x.id === sessionId) : undefined);
+  const isProjectSession = !isDraft && !!sessionRecord?.projectId;
   const modelData = useApp(s => s.modelData);
   const setView = useApp(s => s.setView);
   const toast = useApp(s => s.toast);
@@ -129,7 +134,7 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
   }, [sessionId, openRef, stat, typingAt, typingCmd]);
   const scope = { sessionId, projectId };
   const fileSearch = useFileSearch(scope, trigger?.kind === 'file' && (sessionId || projectId) ? trigger.query : null);
-  const cmds = useCommands(scope, trigger?.kind === 'cmd');
+  const cmds = useCommands(scope, trigger?.kind === 'cmd', isProjectSession);
   const cmdItems = trigger?.kind === 'cmd' ? filterSlash(cmds.items, trigger.query) : [];
 
   const processing = snap?.state === 'processing';
@@ -331,11 +336,27 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
     removePaste(p);
   };
 
-  const doSend = async (override?: string) => {
+  const doSend = async (override?: string, keepDraft = false) => {
     const body = (override ?? draft.text).trim();
     const images = override ? [] : draft.images; // 面板直发的内置命令（/clear /compact）不带图片
     const pastes = override ? [] : draft.pastes;
     if ((!body && images.length === 0 && pastes.length === 0) || disabled || sending) return;
+    // /handoff 仅项目会话可用：前端前置校验（空会话 / 忙碌 / 非项目会话），避免草稿页建空会话或闪现 pending 气泡
+    if (parseHandoffCommand(body)) {
+      if (isDraft || !isProjectSession) {
+        toast(t('chat.handoff.projectOnly'), 'warn');
+        return;
+      }
+      if (processing || pending > 0) {
+        toast(t('chat.handoff.sessionBusy'), 'warn');
+        return;
+      }
+      const hasContent = !!snap?.blocks.some(b => (b.kind === 'user' && !b.pending && !b.queued) || b.kind === 'assistant');
+      if (!hasContent) {
+        toast(t('chat.handoff.emptySession'), 'warn');
+        return;
+      }
+    }
     // 发送时结束仍在进行的语音输入，避免后续识别结果写回已清空的输入框
     voice.stopAndCommit(true);
     // 有粘贴附件：模型收到的 input 按模板把粘贴文件以 @路径 引用；originalInput 传用户实际打的正文（没打字就是空串，不是不传）
@@ -360,7 +381,7 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
         sessions.setDraftAgentMode('Agent');
         setView({ type: 'chat', sessionId: rec.id });
       } else {
-        await send(sessionId!, text, images, originalInput);
+        await send(sessionId!, text, images, originalInput, keepDraft ? { keepDraft: true } : undefined);
       }
     } catch (e: any) { toast(e.message, 'error'); } finally { setSending(false); }
     taRef.current?.focus();
@@ -463,14 +484,34 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
           </div>
         )}
         {pending > 0 && <div className="mb-1.5 text-xs text-warn px-1">{t('chat.waitingPermission')}</div>}
-        {/* 输入框顶部状态托槽：长期目标与运行中后台任务共用，无内容时不渲染；两者并存时紧凑上下堆叠 */}
+        {/* 输入框顶部状态托槽：上下文 >= 50% 交接建议条、长期目标与运行中后台任务共用，无内容时不渲染；并存时紧凑上下堆叠 */}
         {(() => {
+          const showHandoff = !!(isProjectSession && snap?.handoffBanner === 'show' && usage);
           const showGoal = !!(sessionId && snap?.goal && snap.goal.status !== 'completed');
           const bgTasks = sessionId ? (snap?.bgTasks || []) : [];
           const showBg = bgTasks.length > 0;
-          if (!showGoal && !showBg) return null;
+          if (!showHandoff && !showGoal && !showBg) return null;
           return (
             <div className="mx-3 rounded-t-xl bg-black/[0.035] pt-1 pb-3.5 -mb-3 divide-y divide-black/[0.06]">
+              {showHandoff && (
+                <ContextHandoffBanner
+                  usage={usage!}
+                  onHandoff={() => {
+                    void dismissHandoffBanner(sessionId!);
+                    void doSend(`/${HANDOFF_COMMAND}`, true);
+                  }}
+                  onNewSession={() => {
+                    void dismissHandoffBanner(sessionId!);
+                    setDraftMode(agentMode);
+                    setView({ type: 'draft', projectId: sessionRecord!.projectId });
+                  }}
+                  onCompact={() => {
+                    void dismissHandoffBanner(sessionId!);
+                    void doSend('/compact', true);
+                  }}
+                  onDismiss={() => { void dismissHandoffBanner(sessionId!); }}
+                />
+              )}
               {showGoal && <GoalBar sessionId={sessionId!} goal={snap!.goal!} />}
               {showBg && <BgTasksBar sessionId={sessionId!} tasks={bgTasks} />}
             </div>
@@ -609,8 +650,8 @@ function TokenProgress({ useTokens, maxTokens }: { useTokens: number; maxTokens:
   const pct = maxTokens > 0 ? Math.min((useTokens / maxTokens) * 100, 100) : 0;
   const fmt = (n: number) => n >= 1000 ? `${+(n / 1000).toFixed(1)}K` : String(n);
   const low = pct < 50;
-  const ring = pct > 85 ? 'stroke-danger' : pct > 60 ? 'stroke-warn' : 'stroke-fg/70';
-  const text = pct > 85 ? 'text-danger' : 'text-muted';
+  const ring = pct >= 70 ? 'stroke-danger' : pct >= 50 ? 'stroke-warn' : 'stroke-fg/70';
+  const text = pct >= 70 ? 'text-danger' : 'text-muted';
   const tip = <>
     <div>{t('chat.usageTitle', { pct: pct.toFixed(1) })}</div>
     <div className="text-muted tabular-nums">{fmt(useTokens)} / {fmt(maxTokens)} tokens</div>

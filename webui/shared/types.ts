@@ -642,6 +642,8 @@ export interface SessionSnapshot {
   goal?: GoalState | null;
   /** 当前运行中的后台任务列表（仅本次服务运行期内存态，不落盘） */
   bgTasks?: BgTaskItem[];
+  /** 上下文 >= 50% 一次性交接建议条状态（仅项目会话、本次服务运行期内存态，不落盘）：show = 展示中，dismissed = 已提示且已关闭/消耗 */
+  handoffBanner?: 'show' | 'dismissed';
   /** 分页信息：只有 GET snapshot 的分页结果带；缺省 = blocks 已是全部（分支返回、预览 mock、旧快照） */
   page?: SnapshotPage;
 }

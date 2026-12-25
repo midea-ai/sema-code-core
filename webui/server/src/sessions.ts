@@ -9,10 +9,18 @@ import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import { WorkerPool, WorkerHandle } from './workers/pool';
 import { RegistryStore, TRANSCRIPT_DIR, CONFIG_WORKSPACE, SEMA_DOCS_ROOT, writeJsonAtomicAsync, removeEmptyDateParent } from './registry/registry';
-import type { CronGroup, CronTask, EventFrame, ReviewTurn, SessionRecord, SessionSnapshot } from '../../shared/types';
+import type { AgentMode, CronGroup, CronTask, EventFrame, PermissionLevel, ReviewTurn, SessionRecord, SessionSnapshot } from '../../shared/types';
 import { PROJECTS_PREVIEW } from '../../shared/types';
 import { applyEvent, applyLocal, createSnapshot, pendingBlocks, reviewTurns, snapshotPage } from '../../shared/transcript';
-import { FILE_EDIT_TOOLS, SERVER_EVENTS } from '../../shared/protocol';
+import { FILE_EDIT_TOOLS, MAIN_AGENT_ID, SERVER_EVENTS } from '../../shared/protocol';
+import {
+  buildHandoffInstruction,
+  extractHandoffResult,
+  handoffFallbackPrompt,
+  normalizeHandoffDocPath,
+  parseHandoffCommand,
+  shouldSuggestHandoff,
+} from '../../shared/handoff';
 import { DiffBaselines, createBaselines, resetTurn, resetAll, captureOnRead, computeCumulative, NEW_FILE_MAX_LINES, NEW_FILE_MAX_BYTES } from './turnDiff';
 import { readPersistedCron, readPersistedTasks } from './workers/cronFile';
 import { logErr } from './errlog';
@@ -109,6 +117,16 @@ interface Runtime {
   diffBase?: DiffBaselines;
   /** 待合并的流式 chunk：key → 已拼接的事件，order 保留首次出现顺序 */
   chunks?: { items: Map<string, { event: string; data: any }>; order: string[]; timer?: NodeJS.Timeout };
+  /** 本轮异常标记（用户中断 / 会话报错 / 输入撤回） */
+  turnAbnormal?: boolean;
+  /** 本轮主代理是否已产出最终正文结论（非工具调用且文本非空） */
+  turnHasConclusion?: boolean;
+  /** 最近一轮是否正常产出结论进入空闲（用于兼容 state:update(idle) 与 conversation:usage 的到达顺序） */
+  lastTurnCompleted?: boolean;
+  /** /handoff 轮开始前的 blocks 下标；非空表示当前轮正在执行会话交接 */
+  handoffTurnStartLen?: number | null;
+  /** /handoff 轮内 write_file 写入的交接文档路径（提取首条输入时的兜底来源） */
+  handoffWrittenDocPath?: string;
 }
 
 export class SessionManager extends EventEmitter {
@@ -166,7 +184,7 @@ export class SessionManager extends EventEmitter {
   private async writeSnapshot(snapshot: SessionSnapshot) {
     // 快照只被本服务读取，紧凑写：带缩进的格式化会多花约两成序列化时间和一成体积。
     // 写盘走异步：序列化后的 JSON 交给 libuv 线程池，同步占用只剩序列化本身
-    await writeJsonAtomicAsync(this.transcriptPath(snapshot.sessionId), { ...snapshot, blocks: stripImageData(snapshot.blocks), quickchats: undefined, mainModel: undefined, bgTasks: undefined }, false);
+    await writeJsonAtomicAsync(this.transcriptPath(snapshot.sessionId), { ...snapshot, blocks: stripImageData(snapshot.blocks), quickchats: undefined, mainModel: undefined, bgTasks: undefined, handoffBanner: undefined }, false);
   }
 
   private loadRuntime(id: string): Runtime {
@@ -180,10 +198,11 @@ export class SessionManager extends EventEmitter {
       if (fs.existsSync(file)) snapshot = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch { /* 损坏则重建 */ }
     if (!snapshot) snapshot = createSnapshot({ sessionId: id, workingDir: rec.workingDir, agentMode: rec.agentMode, permissionLevel: rec.permissionLevel });
-    // 快问记录、会话级主模型与运行中后台任务不持久化：旧版/外部写进文件的加载时丢弃
+    // 快问记录、会话级主模型、运行中后台任务与 50% 交接建议条不持久化：旧版/外部写进文件的加载时丢弃
     snapshot.quickchats = undefined;
     snapshot.mainModel = undefined;
     snapshot.bgTasks = undefined;
+    snapshot.handoffBanner = undefined;
     // 归一化旧快照：遗留的排队输入从未被处理（队列随进程消失，也不在 core 历史里），
     // 移除以免错切轮次、卡住分支或提供无效回退锚点
     if (snapshot.blocks.some(b => b.kind === 'user' && b.queued)) {
@@ -448,6 +467,7 @@ export class SessionManager extends EventEmitter {
     // 在合并之后计数：ev 反映实际应用并广播的帧数，合帧的效果直接体现在这个值上
     perfEvent();
     const sid = rt.snapshot.sessionId;
+    const prevState = rt.snapshot.state;
     this.backfillNewFilePatch(sid, event, data);
     await this.updateReviewDiff(sid, rt, event, data);
     // readFileTimestamps 只有上面建 diff 基线用（全部读过的文件路径），不进缓冲、不推给浏览器
@@ -455,6 +475,47 @@ export class SessionManager extends EventEmitter {
       const { readFileTimestamps: _stamps, ...rest } = data;
       data = rest;
     }
+
+    // 交接轮与 50% 上下文提示所需的轮次状态追踪
+    if (event === 'session:cleared') {
+      rt.turnAbnormal = false;
+      rt.turnHasConclusion = false;
+      rt.lastTurnCompleted = false;
+      rt.handoffTurnStartLen = null;
+      rt.handoffWrittenDocPath = undefined;
+    } else if (event === 'session:interrupted') {
+      if ((data?.agentId || MAIN_AGENT_ID) === MAIN_AGENT_ID) rt.turnAbnormal = true;
+    } else if (event === 'session:error') {
+      rt.turnAbnormal = true;
+    } else if (event === 'input:retracted') {
+      rt.turnAbnormal = true;
+      rt.handoffTurnStartLen = null;
+      rt.handoffWrittenDocPath = undefined;
+    } else if (event === 'message:complete') {
+      const agentId = data?.agentId || MAIN_AGENT_ID;
+      if (agentId === MAIN_AGENT_ID && !data?.hasToolCalls && typeof data?.content === 'string' && data.content.trim().length > 0) {
+        rt.turnHasConclusion = true;
+      }
+    } else if (event === 'tool:execution:complete' && rt.handoffTurnStartLen != null && data?.toolName === 'write_file') {
+      const candidates = [
+        data.filePath,
+        data.path,
+        data.args?.file_path,
+        data.args?.path,
+        data.title,
+        typeof data.content === 'string' ? data.content : '',
+      ];
+      for (const c of candidates) {
+        if (typeof c === 'string') {
+          const found = normalizeHandoffDocPath(c);
+          if (found) {
+            rt.handoffWrittenDocPath = found;
+            break;
+          }
+        }
+      }
+    }
+
     const seq = rt.snapshot.seq + 1;
     applyEvent(rt.snapshot, event, data, seq);
     // 序列化一次：进补发缓冲、发给所有订阅者都用这一份文本（多标签页不再各序列化一遍）
@@ -495,6 +556,73 @@ export class SessionManager extends EventEmitter {
       this.registry.updateSession(sid, { permissionLevel: data.level });
     } else if (event === 'state:update') {
       this.broadcastStatus();
+      if (rt.snapshot.state === 'processing') {
+        rt.turnAbnormal = false;
+        rt.turnHasConclusion = false;
+        rt.lastTurnCompleted = false;
+      } else {
+        const handoffStart = rt.handoffTurnStartLen ?? null;
+        const handoffWritten = rt.handoffWrittenDocPath;
+        rt.handoffTurnStartLen = null;
+        rt.handoffWrittenDocPath = undefined;
+
+        const isNormalFinish = prevState === 'processing' && !rt.turnAbnormal;
+        const turnCompleted = isNormalFinish && !!rt.turnHasConclusion && handoffStart === null;
+        rt.lastTurnCompleted = turnCompleted;
+
+        if (turnCompleted) {
+          await this.maybeShowHandoffBanner(sid, rt);
+        }
+        if (handoffStart !== null && isNormalFinish) {
+          const turnAssistantText = rt.snapshot.blocks
+            .slice(handoffStart)
+            .filter(b => b.kind === 'assistant' && b.agentId === MAIN_AGENT_ID && typeof b.text === 'string')
+            .map(b => (b as Extract<SessionSnapshot['blocks'][number], { kind: 'assistant' }>).text)
+            .join('\n\n');
+          const lang = this.registry.getSettings().coreConfig.lang === 'zh' ? 'zh' : 'en';
+          const result = extractHandoffResult(turnAssistantText, handoffFallbackPrompt(lang), handoffWritten);
+          if (result) {
+            void this.executeHandoffToNewSession(sid, result.prompt);
+          }
+        }
+      }
+    } else if (event === 'conversation:usage') {
+      if (rt.snapshot.handoffBanner === 'show' && !shouldSuggestHandoff(rt.snapshot.usage)) {
+        await this.emitEvent(rt, 'handoff:banner', { status: undefined });
+      } else if (rt.snapshot.state === 'idle' && rt.lastTurnCompleted) {
+        await this.maybeShowHandoffBanner(sid, rt);
+      }
+    }
+  }
+
+  /** 仅项目会话：本轮正常产出结论后上下文首次 >= 50%，弹出一次性交接建议条 */
+  private async maybeShowHandoffBanner(sid: string, rt: Runtime): Promise<void> {
+    const rec = this.registry.getSession(sid);
+    if (!rec?.projectId) return;
+    if (rt.snapshot.handoffBanner) return;
+    if (!shouldSuggestHandoff(rt.snapshot.usage)) return;
+    await this.emitEvent(rt, 'handoff:banner', { status: 'show' });
+  }
+
+  /** /handoff 轮完成：在同项目下新建会话（继承模式/权限/钉住模型），广播通知前端并发送首条开场提示词 */
+  private async executeHandoffToNewSession(sourceSessionId: string, prompt: string): Promise<void> {
+    const sourceRec = this.registry.getSession(sourceSessionId);
+    if (!sourceRec?.projectId) return;
+    const sourceRt = this.runtimes.get(sourceSessionId);
+    try {
+      const created = await this.createSession({
+        projectId: sourceRec.projectId,
+        mainModel: sourceRt?.snapshot.mainModel,
+        agentMode: sourceRt?.snapshot.agentMode ?? sourceRec.agentMode,
+        permissionLevel: sourceRt?.snapshot.permissionLevel ?? sourceRec.permissionLevel,
+      });
+      await this.dispatch('session.processUserInput', created.record.id, { input: prompt });
+      this.broadcastAll({
+        event: SERVER_EVENTS.handoffCreated,
+        data: { sourceSessionId, targetSessionId: created.record.id },
+      });
+    } catch (e: any) {
+      logErr('sessions', `会话 ${sourceSessionId} 交接创建新会话失败:`, e?.message || e);
     }
   }
 
@@ -756,7 +884,15 @@ export class SessionManager extends EventEmitter {
       await this.ensureLive(sid);
       return true;
     }
+    if (action === 'session.dismissHandoffBanner') {
+      if (rt.snapshot.handoffBanner !== 'dismissed') {
+        await this.enqueueEvent(sid, () => this.emitEvent(rt, 'handoff:banner', { status: 'dismissed' }));
+      }
+      return true;
+    }
 
+    let nextPayload = payload;
+    let isHandoffInput = false;
     switch (action) {
       case 'session.updateAgentMode':
         applyLocal(rt.snapshot, { type: 'agentMode', mode: payload.mode });
@@ -780,14 +916,47 @@ export class SessionManager extends EventEmitter {
         applyLocal(rt.snapshot, { type: 'plan-exit', id: payload.blockId, selected: payload.response?.selected });
         this.afterChange(rt);
         break;
-      case 'session.processUserInput':
+      case 'session.processUserInput': {
+        const rawText = String(payload?.originalInput ?? payload?.input ?? '');
+        const handoffReq = parseHandoffCommand(rawText);
+        if (handoffReq) {
+          const rec = this.registry.getSession(sid);
+          if (!rec?.projectId) throw new Error('仅项目会话支持交接');
+          if (rt.snapshot.state !== 'idle' || pendingBlocks(rt.snapshot).length > 0) {
+            throw new Error('当前会话正在运行，请结束后再交接');
+          }
+          const hasContent = rt.snapshot.blocks.some(b => (b.kind === 'user' && !b.pending && !b.queued) || b.kind === 'assistant');
+          if (!hasContent) throw new Error('当前会话暂无可交接内容');
+          const lang = this.registry.getSettings().coreConfig.lang === 'zh' ? 'zh' : 'en';
+          rt.handoffTurnStartLen = rt.snapshot.blocks.length;
+          rt.handoffWrittenDocPath = undefined;
+          isHandoffInput = true;
+          nextPayload = {
+            ...payload,
+            input: buildHandoffInstruction(handoffReq.focus, lang),
+            originalInput: rawText.trim(),
+            attachments: undefined,
+          };
+        }
         this.registry.touchSession(sid);
         break;
+      }
     }
 
-    const w = await this.ensureLive(sid);
-    const prevModel = action === 'session.switchModel' ? rt.snapshot.mainModel : undefined;
-    const result = await this.pool.request(w, action, sid, payload);
+    let w: WorkerHandle;
+    let prevModel: string | undefined;
+    let result: any;
+    try {
+      w = await this.ensureLive(sid);
+      prevModel = action === 'session.switchModel' ? rt.snapshot.mainModel : undefined;
+      result = await this.pool.request(w, action, sid, nextPayload);
+    } catch (e) {
+      if (isHandoffInput) {
+        rt.handoffTurnStartLen = null;
+        rt.handoffWrittenDocPath = undefined;
+      }
+      throw e;
+    }
     if (action === 'session.switchModel') {
       const modelName = typeof result?.modelName === 'string' && result.modelName
         ? result.modelName
@@ -845,8 +1014,13 @@ export class SessionManager extends EventEmitter {
 
   /** 新会话：建注册表记录 + 立刻拉起 worker；启动失败回滚注册表/transcript/独立目录，不留垃圾。
    * 独立会话优先复用草稿页预热好的备用目录与 worker（ensureLive 命中已存活 worker，只做 session.create） */
-  async createSession(opts: { projectId?: string; mainModel?: string }): Promise<{ record: SessionRecord; snapshot: SessionSnapshot }> {
-    const rec = this.registry.createSession({ projectId: opts.projectId, preallocated: opts.projectId ? undefined : this.takeSpare() });
+  async createSession(opts: { projectId?: string; mainModel?: string; agentMode?: AgentMode; permissionLevel?: PermissionLevel }): Promise<{ record: SessionRecord; snapshot: SessionSnapshot }> {
+    const rec = this.registry.createSession({
+      projectId: opts.projectId,
+      agentMode: opts.agentMode,
+      permissionLevel: opts.permissionLevel,
+      preallocated: opts.projectId ? undefined : this.takeSpare(),
+    });
     const rt = this.loadRuntime(rec.id);
     if (opts.mainModel) rt.snapshot.mainModel = opts.mainModel;
     this.broadcastRegistry();
@@ -915,6 +1089,7 @@ export class SessionManager extends EventEmitter {
         historyLoaded: true,
         quickchats: undefined,
         bgTasks: undefined,
+        handoffBanner: undefined,
       };
       const targetRt: Runtime = { snapshot, buffer: [], bufferBytes: 0, subscribers: new Set(), savedAt: Date.now() };
       this.runtimes.set(record.id, targetRt);

@@ -264,6 +264,7 @@ export function applyEvent(snap: SessionSnapshot, event: string, data: any, seq:
   switch (event) {
     case 'session:ready':
       snap.historyLoaded = !!data?.historyLoaded;
+      if (data?.usage) snap.usage = data.usage;
       if (Array.isArray(data?.todos) && data.todos.length) snap.todos = data.todos;
       if (Array.isArray(data?.projectInputHistory)) {
         snap.inputHistory = data.projectInputHistory.filter((x: unknown): x is string => typeof x === 'string' && !!x);
@@ -283,6 +284,9 @@ export function applyEvent(snap: SessionSnapshot, event: string, data: any, seq:
 
     case 'state:update': {
       snap.state = data?.state === 'processing' ? 'processing' : 'idle';
+      if (snap.state === 'processing' && snap.handoffBanner === 'show') {
+        snap.handoffBanner = 'dismissed';
+      }
       if (snap.state === 'idle') {
         closeStreaming(snap);
         finishTurn(snap, seq);
@@ -572,7 +576,7 @@ export function applyEvent(snap: SessionSnapshot, event: string, data: any, seq:
 
     case 'compact:exec':
       notice(snap, seq, 'compact', 'info',
-        data?.mode === 'failed' ? `上下文压缩失败：${data?.errMsg || ''}` : `上下文已压缩：${data?.tokenBefore ?? '?'} → ${data?.tokenCompact ?? '?'} tokens`);
+        data?.mode === 'failed' ? `上下文压缩失败：${data?.errMsg || ''}` : '上下文已压缩');
       break;
     case 'compact:micro':
       notice(snap, seq, 'compact-micro', 'info', `已清理 ${data?.clearedCount ?? 0} 条旧工具结果（约省 ${data?.estimatedSavedTokens ?? 0} tokens）`);
@@ -618,9 +622,15 @@ export function applyEvent(snap: SessionSnapshot, event: string, data: any, seq:
       snap.turn = null;
       snap.streamingId = undefined;
       snap.predictedInput = undefined;
+      snap.usage = undefined;
+      snap.handoffBanner = undefined;
       snap.goal = null;
       snap.bgTasks = undefined;
       notice(snap, seq, 'cleared', 'info', '会话已清空');
+      break;
+
+    case 'handoff:banner':
+      snap.handoffBanner = data?.status === 'show' ? 'show' : data?.status === 'dismissed' ? 'dismissed' : undefined;
       break;
 
     // 长期目标：所有 reason 都同步快照（status 回显也带完整对象），状态条按快照渲染，提示由前端按 reason 弹 toast；
@@ -662,6 +672,7 @@ export type LocalAction =
   | { type: 'agentMode'; mode: SessionSnapshot['agentMode'] }
   | { type: 'permissionLevel'; level: SessionSnapshot['permissionLevel'] }
   | { type: 'mainModel'; modelName?: string }
+  | { type: 'handoffBanner'; status?: 'show' | 'dismissed' }
   /** 回车即回显用户气泡（仅前端）：input/originalInput 与发给 core 的一致，附件为原始图片 */
   | { type: 'user-pending'; id: string; input: string; originalInput?: string; attachments?: Array<{ media_type: string; data: string }> }
   /** 撤掉乐观回显：发送失败且草稿可还回，或应答已到但 core 未发输入事件（如 /quickchat）的兜底 */
@@ -705,6 +716,9 @@ export function applyLocal(snap: SessionSnapshot, action: LocalAction): SessionS
       break;
     case 'mainModel':
       snap.mainModel = action.modelName || undefined;
+      break;
+    case 'handoffBanner':
+      snap.handoffBanner = action.status;
       break;
   }
   return snap;

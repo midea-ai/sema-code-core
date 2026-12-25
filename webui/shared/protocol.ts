@@ -32,6 +32,8 @@ export const SERVER_EVENTS = {
   livenessUpdate: 'liveness:update',
   /** 会话状态摘要变化（处理中 / 未决交互数）：快照已释放或页面在后台时，侧栏圆点仍要准 */
   statusUpdate: 'session:status',
+  /** /handoff 交接轮完成并已创建新会话发送开场提示词 */
+  handoffCreated: 'handoff:created',
   /** macOS 内置语音输入（仅推给发起听写的 WS 连接，附带 scopeKey 与 runId） */
   voiceState: 'voice:state',
   voicePartial: 'voice:partial',
@@ -116,6 +118,8 @@ export const SESSION_ACTIONS = [
   'session.pauseGoal',
   'session.clearGoal',
   'session.resumeGoal',
+  // 上下文 >= 50% 交接建议条关闭/消耗
+  'session.dismissHandoffBanner',
 ] as const;
 
 /** macOS 内置语音输入 action（进程级单例，按 WS 连接与 scopeKey/runId 归属） */

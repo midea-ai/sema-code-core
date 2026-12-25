@@ -45,8 +45,8 @@ interface SessionsState {
   setDraft(sessionId: string, fn: (d: Draft) => Draft): void;
   setDraftAgentMode(mode: AgentMode): void;
 
-  /** originalInput：有粘贴附件时传用户实际打的正文（可为空串），供气泡 / 历史 / 标题使用；无粘贴不传 */
-  send(sessionId: string, text: string, images?: Draft['images'], originalInput?: string): Promise<void>;
+  /** originalInput：有粘贴附件时传用户实际打的正文（可为空串），供气泡 / 历史 / 标题使用；无粘贴不传；keepDraft：横幅快捷操作发送时不清空输入框草稿 */
+  send(sessionId: string, text: string, images?: Draft['images'], originalInput?: string, opts?: { keepDraft?: boolean }): Promise<void>;
   /** 快问面板提问：与主输入框输入「/quickchat 问题」同一条发送链路，仅代拼前缀、不动聊天草稿 */
   sendQuickchat(sessionId: string, question: string): Promise<void>;
   interrupt(sessionId: string): Promise<void>;
@@ -57,6 +57,8 @@ interface SessionsState {
   /** 长期目标操作：不走输入队列、立即生效（设定目标仍是普通输入 /goal <文本>）；状态随 goal:update 事件回到快照 */
   goalAction(sessionId: string, action: 'pause' | 'clear' | 'resume'): Promise<void>;
   updateGoal(sessionId: string, text: string): Promise<void>;
+  /** 关闭/消耗上下文 >= 50% 一次性交接建议条（乐观更新并持久化到服务端） */
+  dismissHandoffBanner(sessionId: string): Promise<void>;
   respondPermission(sessionId: string, toolId: string, toolName: string, selected: string): Promise<void>;
   respondPick(sessionId: string, blockId: string, agentId: string, answers: string | null): Promise<void>;
   respondPlanExit(sessionId: string, blockId: string, agentId: string, selected: string): Promise<void>;
@@ -301,20 +303,25 @@ export const useSessions = create<SessionsState>((set, get) => ({
 
   setDraftAgentMode(mode) { set({ draftAgentMode: mode }); },
 
-  async send(sessionId, text, images = [], originalInput) {
+  async send(sessionId, text, images = [], originalInput, opts) {
+    const keepDraft = !!opts?.keepDraft;
     const attachments = images.map(i => ({ type: 'image', data: i.data, media_type: i.media_type }));
     // 乐观回显：回车立即出气泡、清空输入框，不等 core 的 input:received（worker 冷启动时可达数秒）；
     // 正式事件到达时 reducer 整体替换 pending 块
     const pendingId = `user:pending:${Date.now()}`;
-    const draft = get().drafts[sessionId];
+    const draft = keepDraft ? undefined : get().drafts[sessionId];
     get().local(sessionId, { type: 'user-pending', id: pendingId, input: text, originalInput, attachments: images.map(i => ({ media_type: i.media_type, data: i.data })) });
-    get().setDraft(sessionId, () => emptyDraft());
+    if (!keepDraft) get().setDraft(sessionId, () => emptyDraft());
     try {
       await wsClient.request('session.processUserInput', sessionId, { input: text, originalInput, attachments: attachments.length ? attachments : undefined });
       // 兜底：worker 先发事件再回应答、服务端同步转发，应答到达时该有的输入事件已应用；
       // 此时 pending 仍在说明 core 没发输入事件（/quickchat 旁路等），直接撤掉，避免永久残留并卡住分支
       get().local(sessionId, { type: 'user-pending-clear', id: pendingId });
     } catch (e) {
+      if (keepDraft) {
+        get().local(sessionId, { type: 'user-pending-clear', id: pendingId });
+        throw e;
+      }
       // 失败：等待期间用户没再输入 → 撤气泡、草稿还回输入框；已在写新内容 → 不覆盖草稿，气泡留着标记失败供复制
       const cur = get().drafts[sessionId];
       const untouched = !cur || (!cur.text.trim() && !cur.images.length && !cur.pastes.length);
@@ -342,6 +349,10 @@ export const useSessions = create<SessionsState>((set, get) => ({
     await wsClient.request(map[action], sessionId, {});
   },
   async updateGoal(sessionId, text) { await wsClient.request('session.updateGoal', sessionId, { text }); },
+  async dismissHandoffBanner(sessionId) {
+    get().local(sessionId, { type: 'handoffBanner', status: 'dismissed' });
+    await wsClient.request('session.dismissHandoffBanner', sessionId, {}).catch(() => undefined);
+  },
   async respondPermission(sessionId, toolId, toolName, selected) {
     get().local(sessionId, { type: 'permission', toolId, selected });
     await wsClient.request('session.respondToToolPermission', sessionId, { response: { toolId, toolName, selected } });

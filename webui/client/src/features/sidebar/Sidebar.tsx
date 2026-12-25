@@ -65,8 +65,25 @@ export function Sidebar({ width }: { width: number }) {
 
   // 新建项目弹窗（名称 + 可选源文件夹，覆盖原「新建 / 导入」两个入口）
   const [creating, setCreating] = useState(false);
-  // 「更多」弹出菜单锚点（收纳定时任务 / 使用情况 / 设计资源）
+  // 「更多」弹出菜单锚点（收纳定时任务 / 使用情况 / 设计资源）：悬浮即展开，点击也可展开
   const [moreAnchor, setMoreAnchor] = useState<DOMRect | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const moreTimer = useRef<ReturnType<typeof setTimeout>>();
+  const cancelMoreTimer = () => clearTimeout(moreTimer.current);
+  // 悬浮有 80ms 延迟，避免鼠标划过就弹出
+  const openMore = () => {
+    cancelMoreTimer();
+    moreTimer.current = setTimeout(() => {
+      const r = moreBtnRef.current?.getBoundingClientRect();
+      if (r) setMoreAnchor(r);
+    }, 80);
+  };
+  // 关闭有 150ms 延迟，让鼠标能跨过按钮与面板之间的间隙移入面板
+  const closeMore = () => {
+    cancelMoreTimer();
+    moreTimer.current = setTimeout(() => setMoreAnchor(null), 150);
+  };
+  useEffect(() => cancelMoreTimer, []);
 
   const activeId = view.type === 'chat' ? view.sessionId : undefined;
 
@@ -149,13 +166,18 @@ export function Sidebar({ width }: { width: number }) {
         <NavItem icon={<Settings size={15} />} label={t('sidebar.system')} active={view.type === 'system'} onClick={() => setView({ type: 'system' })} />
         <NavItem icon={<Blocks size={15} />} label={t('sidebar.eco')} active={view.type === 'eco'} onClick={() => setView({ type: 'eco' })} />
         <button
-          onClick={e => setMoreAnchor(e.currentTarget.getBoundingClientRect())}
+          ref={moreBtnRef}
+          onMouseEnter={openMore}
+          onMouseLeave={closeMore}
+          onClick={e => { cancelMoreTimer(); setMoreAnchor(e.currentTarget.getBoundingClientRect()); }}
           className={cn('flex items-center gap-2 h-8 px-2 rounded-md text-sm w-full text-left text-fg/90 hover:bg-black/[0.05]',
             (moreAnchor || view.type === 'schedule' || view.type === 'design' || view.type === 'usage') && 'bg-black/[0.05]')}
         >
           <MoreHorizontal size={15} /><span>{t('sidebar.more')}</span>
         </button>
-        <Popover anchor={moreAnchor} onClose={() => setMoreAnchor(null)} side="right">
+        <Popover anchor={moreAnchor} anchorRef={moreBtnRef} side="right"
+          onClose={() => { cancelMoreTimer(); setMoreAnchor(null); }}
+          onMouseEnter={cancelMoreTimer} onMouseLeave={closeMore}>
           <MenuItem onClick={() => { setMoreAnchor(null); setView({ type: 'schedule' }); }}>
             <span className="inline-flex items-center gap-2"><CalendarClock size={14} className="text-muted" />{t('sidebar.schedule')}</span>
           </MenuItem>

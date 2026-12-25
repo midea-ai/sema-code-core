@@ -21,13 +21,20 @@ export function Button({ variant = 'outline', size = 'md', className, ...rest }:
 }
 
 // ---------- Portal Popover ----------
-export function Popover({ anchor, onClose, children, align = 'left', side = 'bottom', className }: {
+export function Popover({ anchor, onClose, children, align = 'left', side = 'bottom', className, anchorRef, onMouseEnter, onMouseLeave }: {
   anchor: DOMRect | { x: number; y: number } | null; onClose: () => void; children: React.ReactNode; align?: 'left' | 'right'; side?: 'bottom' | 'right'; className?: string;
+  /** 锚点元素：点击它不触发外部关闭（同一按钮切换/重复点击时面板不闪烁） */
+  anchorRef?: React.RefObject<HTMLElement | null>;
+  onMouseEnter?: () => void; onMouseLeave?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!anchor) return;
-    const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
+    const onDown = (e: MouseEvent) => {
+      const tgt = e.target as Node;
+      if (ref.current?.contains(tgt) || anchorRef?.current?.contains(tgt)) return;
+      onClose();
+    };
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     // 捕获阶段：避免被 Modal 等容器上的 onMouseDown={stopPropagation} 截断，导致嵌套在弹窗里的面板点外部不关闭
     document.addEventListener('mousedown', onDown, true);
@@ -56,7 +63,7 @@ export function Popover({ anchor, onClose, children, align = 'left', side = 'bot
     else { style.left = isRect ? anchor.left : anchor.x; style.maxWidth = window.innerWidth - (style.left as number) - 8; }
   }
   return createPortal(
-    <div ref={ref} style={style}
+    <div ref={ref} style={style} onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave}
       className={cn('bg-white border border-border rounded-lg shadow-xl p-1 min-w-40 overflow-auto', className)}>
       {children}
     </div>,

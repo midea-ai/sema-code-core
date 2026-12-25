@@ -710,9 +710,9 @@ export class SemaEngine {
         if (enteredReAct && !aborted) {
           fireStop(this.sessionId)
           // 后台异步预测用户下一句输入（quick 模型），不阻塞收尾；结果经 input:predict 事件发出
-          // 只在含真实用户输入的轮次触发：静默/自动来源（cron、goal、后台任务通知等）结束时用户未必在看，不预测
+          // 只在含真实用户输入且非异常结束的轮次触发：静默/自动来源（cron、goal、后台任务通知等）结束时用户未必在看，不预测
           const hasUserInput = inputs.some(i => !i.silent && (i.source ?? 'user') === 'user')
-          if (hasUserInput && getConfManager().getCoreConfig()?.enableInputPrediction) {
+          if (hasUserInput && !turnError && getConfManager().getCoreConfig()?.enableInputPrediction) {
             predictNextInputInBackground(this.sessionId).catch(() => undefined)
           }
         }

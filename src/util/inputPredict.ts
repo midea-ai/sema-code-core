@@ -1,87 +1,182 @@
 import Anthropic from '@anthropic-ai/sdk'
 
-import { Message } from '../types/message'
+import { Message, UserMsg } from '../types/message'
 import { queryLLM } from '../services/api/queryLLM'
-import { buildUserMsg, API_ERR_PREFIX } from './message'
+import { buildUserMsg, API_ERR_PREFIX, REQ_INTERRUPT_MSG, isSyntheticAiMessage } from './message'
 import { getStateManager, MAIN_AGENT_ID } from '../manager/StateManager'
 import { getEventBus } from '../events/EventSystem'
-import { stripReminderSys, summarizeToolUse } from './autoRunContext'
+import { stripReminderSys } from './autoRunContext'
 import { INPUT_PREDICT_SYSTEM_PROMPT } from '../prompt/inputPredict'
+import {
+  COMPACT_SUMMARY_LEAD,
+  COMPACT_RESUME_NOTICE,
+  CONTEXT_TRUNCATED_NOTICE_LEAD,
+  LATEST_USER_INSTRUCTION_NOTICE,
+} from '../prompt/compact'
 import { isInterruptedException } from '../types/errors'
 import { logDebug } from './log'
 
-// assistant 文本截断上限：预测只需要结论/提问，长篇正文是噪声
-const MAX_ASSISTANT_TEXT_LEN = 500
+// 单条文本上限：超出保留头尾各 500 字符、中间省略（任务在开头，提问/待决事项在末尾）
+const MAX_HEAD_LEN = 500
+const MAX_TAIL_LEN = 500
 // 历史窗口：只取最近 N 条真实用户输入起的切片，控制 token
 const RECENT_USER_TURNS = 4
+// 后台任务完成通知（silent 注入）的正文前缀：历史里与真实输入同为 user 消息
+const TASK_NOTIFICATION_PREFIX = '[task-notification]'
 
-// 真实用户输入消息：user 类型且不含 tool_result（含 tool_result 的是工具结果载体/合成消息）
-function isRealUserMsg(msg: Message): boolean {
+// 头尾截断：长度不超上限时原样返回
+function headTail(text: string): string {
+  if (text.length <= MAX_HEAD_LEN + MAX_TAIL_LEN) return text
+  return `${text.slice(0, MAX_HEAD_LEN)}\n…\n${text.slice(-MAX_TAIL_LEN)}`
+}
+
+// 工具结果载体消息：含 tool_result 的合成 user 消息
+function isToolResultCarrier(msg: Message): boolean {
   if (msg.type !== 'user') return false
   const content = msg.message.content
-  if (typeof content === 'string') return true
-  return !content.some(b => b.type === 'tool_result')
+  return Array.isArray(content) && content.some(b => b.type === 'tool_result')
+}
+
+// user 消息正文：只取 text 块并剥掉 reminder-sys 包裹；无文本（如纯截图）返回空串
+function userText(msg: Message): string {
+  const content = msg.message.content
+  if (typeof content === 'string') return stripReminderSys(content).trim()
+  const text = content
+    .filter(b => b.type === 'text')
+    .map(b => (b as Anthropic.TextBlockParam).text)
+    .join('\n')
+  return stripReminderSys(text).trim()
+}
+
+type UserTurnKind =
+  | 'carrier'     // 工具结果载体：不是输入，不改轮次归属
+  | 'compaction'  // 压缩摘要 / 截断通知：轮内插入，不算用户输入也不另起轮次
+  | 'interrupt'   // 用户中断标记：终止当前轮次并丢弃本轮未完成的回复
+  | 'auto'        // 自动/系统注入（cron、goal、后台任务通知）：不属用户
+  | 'human'       // 真实用户输入
+
+function classifyUserMsg(msg: UserMsg): UserTurnKind {
+  if (isToolResultCarrier(msg)) return 'carrier'
+  const text = userText(msg)
+  if (text === REQ_INTERRUPT_MSG) return 'interrupt'
+  if (text.startsWith(COMPACT_SUMMARY_LEAD) ||
+    text.startsWith(COMPACT_RESUME_NOTICE) ||
+    text.startsWith(CONTEXT_TRUNCATED_NOTICE_LEAD)) return 'compaction'
+  if ((msg.source && msg.source !== 'user') || text.startsWith(TASK_NOTIFICATION_PREFIX)) return 'auto'
+  return 'human'
+}
+
+// 压缩摘要消息里回注的用户指令原文（LATEST_USER_INSTRUCTION_NOTICE 起头的块）：被压掉的真实用户输入
+function quotedUserInstruction(msg: UserMsg): string {
+  const content = msg.message.content
+  if (typeof content === 'string') return ''
+  for (const b of content) {
+    if (b.type !== 'text') continue
+    const text = stripReminderSys(b.text).trim()
+    if (text.startsWith(LATEST_USER_INSTRUCTION_NOTICE)) {
+      return text.slice(LATEST_USER_INSTRUCTION_NOTICE.length).trim()
+    }
+  }
+  return ''
+}
+
+// 本轮结论：不含 tool_use 且文本非空的 assistant 消息（正常轮次即本轮最后一条回复）
+function assistantConclusionText(msg: Message): string | null {
+  const content = msg.message.content
+  if (typeof content === 'string') {
+    const text = content.trim()
+    return text && !isSyntheticAiMessage(text) ? text : null
+  }
+  if (content.some(b => b.type === 'tool_use')) return null
+  const text = content
+    .filter(b => b.type === 'text')
+    .map(b => (b as Anthropic.TextBlockParam).text)
+    .join('\n')
+    .trim()
+  return text && !isSyntheticAiMessage(text) ? text : null
 }
 
 /**
  * 将会话历史压缩成一串纯 text 块，供输入预测作为上下文。
- * 与 extractAutoRunContext 的差异：保留 assistant 文本摘要（用户往往在回应
- * assistant 的提问/结论，丢掉它预测信号不足），并只取最近 RECENT_USER_TURNS 轮。
+ * 只保留最近 RECENT_USER_TURNS 轮真实用户输入及其轮末文字结论：
+ *  - 用户输入剥掉 reminder-sys 后整条进；自动来源/系统合成的 user 消息不进（也不占窗口）
+ *  - 每轮只取最后一条无 tool_use 的 assistant 文本（结论）；中间旁白、thinking、
+ *    tool_use、tool_result 全丢；自动来源轮次（cron/goal/后台通知）的结论也不进
+ *  - 单条超长时保头保尾各 500 字符，中间用 … 省略
+ * 本轮没有结论时返回空数组（预测无依据，不调用模型）。
  */
 export function extractPredictionContext(messages: Message[]): Anthropic.TextBlockParam[] {
+  // 窗口起点：倒数第 RECENT_USER_TURNS 条真实用户输入（含该条）
   let start = 0
   let seen = 0
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (isRealUserMsg(messages[i])) {
+    const msg = messages[i]
+    if (msg.type === 'user' && classifyUserMsg(msg) === 'human') {
       seen++
       if (seen >= RECENT_USER_TURNS) { start = i; break }
     }
   }
 
   const blocks: Anthropic.TextBlockParam[] = []
+  // 当前轮是否用户发起的轮次：自动来源轮次的结论不进上下文；同批连续输入含任意人类消息即归属人类
+  let turnIsHuman = false
+  // 当前是否正处于连续 user 输入批次中（遇到 assistant 或中断后置 false）
+  let inInputBatch = false
+  // 当前轮暂存的结论：为空表示本轮没有文字结论；推迟到轮次正常结束时再落入 blocks，遇中断则丢弃
+  let turnConclusion: string | null = null
 
-  const pushUserText = (raw: string) => {
-    const text = stripReminderSys(raw).trim()
-    if (text) blocks.push({ type: 'text', text: `User: ${text}` })
-  }
-  // 截断保尾：提问/待决事项通常在文本末尾
-  const pushAssistantText = (raw: string) => {
-    const text = raw.trim()
-    if (!text) return
-    const t = text.length > MAX_ASSISTANT_TEXT_LEN ? `…${text.slice(-MAX_ASSISTANT_TEXT_LEN)}` : text
-    blocks.push({ type: 'text', text: `Assistant: ${t}` })
+  const flushTurnConclusion = () => {
+    if (!turnConclusion) return
+    blocks.push({ type: 'text', text: `Assistant: ${headTail(turnConclusion)}` })
+    turnConclusion = null
   }
 
   for (const msg of messages.slice(start)) {
-    const content = msg.message.content
-
     if (msg.type === 'user') {
-      if (typeof content === 'string') {
-        pushUserText(content)
+      const kind = classifyUserMsg(msg)
+      if (kind === 'carrier') continue
+      if (kind === 'interrupt') {
+        turnConclusion = null
+        turnIsHuman = false
+        inInputBatch = false
         continue
       }
-      if (content.some(b => b.type === 'tool_result')) continue
-      for (const b of content) {
-        if (b.type === 'text') pushUserText(b.text)
+      if (kind === 'compaction') {
+        // 自动压缩发生在轮内，摘要之后仍是本轮回复；被压掉的最近用户指令以原文回注在摘要里，仍作为 User 行保留
+        const quoted = quotedUserInstruction(msg)
+        if (quoted) {
+          flushTurnConclusion()
+          blocks.push({ type: 'text', text: `User: ${headTail(quoted)}` })
+        }
+        turnIsHuman = true
+        inInputBatch = false
+        continue
+      }
+      if (!inInputBatch) {
+        flushTurnConclusion()
+        inInputBatch = true
+        turnIsHuman = kind === 'human'
+      } else if (kind === 'human') {
+        turnIsHuman = true
+      }
+      if (kind === 'human') {
+        const text = userText(msg)
+        if (text) blocks.push({ type: 'text', text: `User: ${headTail(text)}` })
       }
       continue
     }
 
-    // assistant 消息：文本摘要 + 副作用工具紧凑行，丢弃 thinking / 只读工具
-    if (typeof content === 'string') {
-      pushAssistantText(content)
-      continue
-    }
-    for (const b of content) {
-      if (b.type === 'text') {
-        pushAssistantText(b.text)
-      } else if (b.type === 'tool_use') {
-        const line = summarizeToolUse(b as Anthropic.ToolUseBlock)
-        if (line) blocks.push({ type: 'text', text: line })
-      }
+    inInputBatch = false
+    if (!turnIsHuman) continue
+    const conclusion = assistantConclusionText(msg)
+    if (conclusion) {
+      turnConclusion = conclusion
     }
   }
 
+  // 本轮没有文字结论（异常/中断/纯工具）：没有可回应的内容，放弃本次预测
+  if (!turnIsHuman || !turnConclusion) return []
+  flushTurnConclusion()
   return blocks
 }
 

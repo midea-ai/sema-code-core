@@ -42,6 +42,25 @@ function writeSynced(file: string, data: Buffer | string): void {
   try { fs.writeFileSync(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
+const RENAME_RETRY_DELAYS = [20, 50, 100, 200, 400];
+const WAIT_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * Windows 上覆盖已存在文件的 rename 会因安全软件扫描、网盘同步等短暂占用而 EPERM/EACCES/EBUSY，
+ * 退避重试后仍失败则原样抛出；其他平台与其他错误直接抛出。
+ */
+function renameSync(from: string, to: string): void {
+  if (process.platform !== 'win32') { fs.renameSync(from, to); return; }
+  for (let attempt = 0; ; attempt++) {
+    try { step('rename'); fs.renameSync(from, to); return; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if ((code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') || attempt >= RENAME_RETRY_DELAYS.length) throw error;
+      Atomics.wait(WAIT_ARRAY, 0, 0, RENAME_RETRY_DELAYS[attempt]);
+    }
+  }
+}
+
 function encodeJson(value: unknown): Buffer {
   return Buffer.from(sealLine(JSON.stringify(value)) + '\n');
 }
@@ -142,9 +161,9 @@ function atomicJson(plain: string, data: unknown): void {
   const temp = secureName(`${plain.slice(0, -'.meta.json'.length)}.txn-${randomUUID()}.tmp`);
   try {
     writeSynced(temp, encodeJson(data));
-    fs.renameSync(temp, target);
+    renameSync(temp, target);
     syncDirectory(path.dirname(target));
-  } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+  } finally { try { if (fs.existsSync(temp)) fs.unlinkSync(temp); } catch {} }
 }
 
 /**
@@ -193,7 +212,7 @@ export class HistoryStore {
       // 事务标记出现在临时文件写完之后，所以"临时文件还在"就等价于"这一步没安装"，
       // 按存在性直接改名即可：不再把整份历史读回来做内容校验
       if (fs.existsSync(source)) {
-        fs.renameSync(source, target);
+        renameSync(source, target);
         syncDirectory(path.dirname(this.stem));
       } else if (!fs.existsSync(target)) corrupt('Missing rewrite material');
       step(index === 0 ? 'rewrite:messages' : 'rewrite:meta');
@@ -372,7 +391,7 @@ export class HistoryStore {
     const marker = secureName(this.stem + '.rewrite.json');
     const markerTemp = secureName(prefix + '.intent.tmp');
     writeSynced(markerTemp, encodeJson(txn));
-    fs.renameSync(markerTemp, marker);
+    renameSync(markerTemp, marker);
     syncDirectory(path.dirname(this.stem));
     step('rewrite:intent');
     this.recover();
@@ -404,9 +423,9 @@ export class HistoryStore {
       try {
         const fd = fs.openSync(temp, 'w', 0o600);
         try { written = writeMessages(fd, messages, 0); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-        fs.renameSync(temp, file);
+        renameSync(temp, file);
         syncDirectory(this.stem);
-      } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+      } finally { try { if (fs.existsSync(temp)) fs.unlinkSync(temp); } catch {} }
     }
     if (this.meta && !this.needsReload) {
       const diskMeta = this.readDiskMeta();

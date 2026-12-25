@@ -426,3 +426,33 @@ test('saving an empty brand-new session creates no files or project history dire
   assert.deepEqual((await loadHistory('fixed-empty', freshProject)).messages, [])
   closeHistory('fixed-empty', freshProject)
 })
+
+test('windows rename EPERM/EBUSY is retried for transient locks and surfaces persistent ones', () => {
+  const store = new HistoryStore(join(dir, 'win-rename'), 'win-rename')
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const fsError = (code: string) => Object.assign(new Error(`${code}: operation not permitted, rename`), { code })
+  let attempts = 0
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  try {
+    const first = message('win'), second = message('ok'), third = message('later')
+    store.save(data([first]))
+    __historyTestHooks.afterStep = at => {
+      if (at === 'rename' && attempts < 2) throw fsError(attempts++ === 0 ? 'EPERM' : 'EBUSY')
+      if (at === 'rename') attempts++
+    }
+    store.save(data([first, second]))
+    assert.equal(attempts, 3)
+    assert.equal(meta(store.stem).messageCount, 2)
+
+    attempts = 0
+    __historyTestHooks.afterStep = at => { if (at === 'rename') { attempts++; throw fsError('EPERM') } }
+    assert.throws(() => store.save(data([first, second, third])), /EPERM/)
+    assert.equal(attempts, 6)
+    assert.equal(meta(store.stem).messageCount, 2)
+  } finally {
+    __historyTestHooks.afterStep = undefined
+    Object.defineProperty(process, 'platform', platform)
+    store.close()
+  }
+  assert.equal(readdirSync(dir).filter(name => name.endsWith('.tmp')).length, 0)
+})

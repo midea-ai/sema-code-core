@@ -5,8 +5,10 @@ export const it = {
   'sidebar.newSession': 'Nuova sessione',
   'sidebar.showAll': 'Mostra tutto',
   'sidebar.settings': 'Impostazioni',
+  'sidebar.models': 'Modelli',
+  'sidebar.system': 'Impostazioni di sistema',
   'sidebar.schedule': 'Attività pianificate',
-  'sidebar.eco': 'Plugin',
+  'sidebar.eco': 'Estensioni',
   'sidebar.projects': 'Progetti',
   'sidebar.sessions': 'Sessioni',
   'sidebar.newProject': 'Nuovo progetto',
@@ -441,5 +443,5 @@ export const it = {
   // Pagina Utilizzo
   'sidebar.usage': 'Utilizzo',
   'sidebar.more': 'Altro',
-  'sidebar.design': 'Design',
+  'sidebar.design': 'Risorse di design',
 } satisfies Partial<Record<keyof typeof zh, string>>;

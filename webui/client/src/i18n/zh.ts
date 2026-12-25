@@ -3,6 +3,8 @@ export const zh = {
   'sidebar.newSession': '新会话',
   'sidebar.showAll': '展开显示',
   'sidebar.settings': '配置',
+  'sidebar.models': '模型管理',
+  'sidebar.system': '系统配置',
   'sidebar.schedule': '定时任务',
   'sidebar.eco': '插件',
   'sidebar.projects': '项目',

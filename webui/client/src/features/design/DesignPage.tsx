@@ -374,7 +374,7 @@ export function DesignPage() {
     const modelData = useApp.getState().modelData;
     if (!modelData?.modelList?.length) {
       toast(t('chat.noModel'), 'warn');
-      setView({ type: 'settings', tab: 'models' });
+      setView({ type: 'models' });
       return;
     }
     setDemoBusyKeys(prev => new Set(prev).add(skillName));

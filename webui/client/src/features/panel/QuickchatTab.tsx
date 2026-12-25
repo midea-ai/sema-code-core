@@ -38,7 +38,7 @@ export function QuickchatTab({ sessionId }: { sessionId: string }) {
   const send = async () => {
     const q = text.trim();
     if (!q) return;
-    if (!hasModel) { toast(t('chat.noModel'), 'warn'); setView({ type: 'settings', tab: 'models' }); return; }
+    if (!hasModel) { toast(t('chat.noModel'), 'warn'); setView({ type: 'models' }); return; }
     setText('');
     const item = { id: ++pendingSeq, question: q };
     setPending(p => [...p, item]);

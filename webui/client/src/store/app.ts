@@ -14,8 +14,10 @@ export type View =
   /** 新会话草稿页：首次发送时才真正创建会话记录 */
   | { type: 'draft'; projectId?: string }
   | { type: 'chat'; sessionId: string }
-  /** addModel：进入模型配置页时直接打开「添加模型」弹窗（未配置模型的引导入口用） */
-  | { type: 'settings'; tab: 'models' | 'system'; addModel?: boolean }
+  /** 模型管理页：addModel 为 true 时进入页面直接打开「添加模型」表单（未配置模型的引导入口用） */
+  | { type: 'models'; addModel?: boolean }
+  /** 系统配置页 */
+  | { type: 'system' }
   /** 日程：全局定时任务视图 */
   | { type: 'schedule' }
   /** 生态市场：内置技能 / MCP 资源，一键安装到用户级 */
@@ -240,7 +242,7 @@ export const useApp = create<AppState>((set, get) => ({
 
   setView(v) {
     // 配置页是临时进入的，刷新或下次启动不应停留；其余视图（会话/草稿/日程/生态）刷新后留在原页面
-    if (v.type !== 'settings') localStorage.setItem(VIEW_KEY, JSON.stringify(v));
+    if (v.type !== 'models' && v.type !== 'system') localStorage.setItem(VIEW_KEY, JSON.stringify(v));
     set({ view: v });
     if (v.type === 'chat') {
       set(s => ({ chatKeep: keepChat(s.chatKeep, v.sessionId) }));

@@ -107,26 +107,36 @@ function ChevronDownIcon(props: SvgIconProps) {
   );
 }
 
-export function SettingsPage({ tab, addModel }: { tab: 'models' | 'system'; addModel?: boolean }) {
-  const setView = useApp(s => s.setView);
+export function ModelsPage({ addModel }: { addModel?: boolean }) {
   const sidebarCollapsed = useApp(s => s.sidebarCollapsed);
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       <div className={cn('app-drag h-11 shrink-0 flex items-center gap-2 px-4 pt-px border-b border-border', sidebarCollapsed && collapsedHeaderPad)}>
-        <TabBtn active={tab === 'system'} onClick={() => setView({ type: 'settings', tab: 'system' })}>{t('settings.system')}</TabBtn>
-        <TabBtn active={tab === 'models'} onClick={() => setView({ type: 'settings', tab: 'models' })}>{t('settings.models')}</TabBtn>
+        <span className="text-sm font-medium">{t('sidebar.models')}</span>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto">
         <div className="max-w-3xl mx-auto p-6">
-          {tab === 'models' ? <ModelsSettings autoAdd={addModel} /> : <SystemSettings />}
+          <ModelsSettings autoAdd={addModel} />
         </div>
       </div>
     </div>
   );
 }
 
-function TabBtn({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
-  return <button onClick={onClick} className={cn('h-7 px-2.5 rounded-md text-sm', active ? 'bg-black/[0.07] text-fg' : 'text-muted hover:text-fg hover:bg-black/[0.05]')}>{children}</button>;
+export function SystemSettingsPage() {
+  const sidebarCollapsed = useApp(s => s.sidebarCollapsed);
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div className={cn('app-drag h-11 shrink-0 flex items-center gap-2 px-4 pt-px border-b border-border', sidebarCollapsed && collapsedHeaderPad)}>
+        <span className="text-sm font-medium">{t('sidebar.system')}</span>
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        <div className="max-w-3xl mx-auto p-6">
+          <SystemSettings />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 // ==================== 模型配置 ====================

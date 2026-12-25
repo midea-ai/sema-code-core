@@ -6,6 +6,8 @@ export const en = {
   'sidebar.newSession': 'New session',
   'sidebar.showAll': 'Show all',
   'sidebar.settings': 'Settings',
+  'sidebar.models': 'Models',
+  'sidebar.system': 'System settings',
   'sidebar.schedule': 'Scheduled tasks',
   'sidebar.eco': 'Plugins',
   'sidebar.projects': 'Projects',

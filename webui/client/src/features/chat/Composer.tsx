@@ -364,7 +364,7 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
     const originalInput = pastes.length ? body : undefined;
     setTrigger(null);
     histIdx.current = null;
-    if (!hasModel) { toast(t('chat.noModel'), 'warn'); setView({ type: 'settings', tab: 'models' }); return; }
+    if (!hasModel) { toast(t('chat.noModel'), 'warn'); setView({ type: 'models' }); return; }
     setSending(true);
     try {
       // 若模型切换仍在途，先等切换完成；切换失败则中止本次发送，避免错用旧模型
@@ -480,7 +480,7 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
         {!hasModel && modelData && sessionId && (
           <div className="mb-2 text-xs rounded-md border border-warn/40 bg-warn/10 px-3 py-1.5 flex items-center gap-2">
             <span>{t('chat.noModel')}</span>
-            <button className="underline" onClick={() => setView({ type: 'settings', tab: 'models', addModel: true })}>{t('chat.goConfigModel')}</button>
+            <button className="underline" onClick={() => setView({ type: 'models', addModel: true })}>{t('chat.goConfigModel')}</button>
           </div>
         )}
         {pending > 0 && <div className="mb-1.5 text-xs text-warn px-1">{t('chat.waitingPermission')}</div>}
@@ -590,7 +590,7 @@ export function Composer({ sessionId, projectId, active = true }: { sessionId?: 
                     ? <><ProviderLogo provider={parseProviderKey(v)} /><span className="max-w-44 truncate">{stripProviderSuffix(v)}</span></>
                     : <span className="text-muted">{modelData ? t('chat.noModel') : t('common.loading')}</span>}
                   footer={close => (
-                    <button onClick={() => { close(); setView({ type: 'settings', tab: 'models' }); }} className="w-full text-left px-3 py-1.5 rounded hover:bg-black/[0.05] text-sm">{t('settings.manageModels')}</button>
+                    <button onClick={() => { close(); setView({ type: 'models' }); }} className="w-full text-left px-3 py-1.5 rounded hover:bg-black/[0.05] text-sm">{t('settings.manageModels')}</button>
                   )} />
                 <span className="mx-1 h-4 border-l border-border" />
                 <Dropdown value={permissionLevel} title={t('chat.permission')}

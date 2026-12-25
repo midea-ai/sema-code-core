@@ -5,7 +5,7 @@ import { useApp } from '../store/app';
 import { Sidebar } from '../features/sidebar/Sidebar';
 import { ChatView } from '../features/chat/ChatView';
 import { RightPanel } from '../features/panel/RightPanel';
-import { SettingsPage } from '../features/settings/SettingsPage';
+import { ModelsPage, SystemSettingsPage } from '../features/settings/SettingsPage';
 import { SchedulePage } from '../features/schedule/SchedulePage';
 import { EcoPage } from '../features/eco/EcoPage';
 import { UsagePage } from '../features/usage/UsagePage';
@@ -77,7 +77,8 @@ export function App() {
               )}
             </div>
           )}
-          {view.type === 'settings' && <SettingsPage tab={view.tab} addModel={view.addModel} />}
+          {view.type === 'models' && <ModelsPage addModel={view.addModel} />}
+          {view.type === 'system' && <SystemSettingsPage />}
           {view.type === 'schedule' && <SchedulePage />}
           {view.type === 'eco' && <EcoPage />}
           {view.type === 'usage' && <UsagePage />}

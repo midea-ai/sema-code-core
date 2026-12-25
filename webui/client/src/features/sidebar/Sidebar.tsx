@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, SquarePen, Settings, CalendarClock, Blocks, ChartColumn, MessageSquare, Folder, PanelLeft, MoreHorizontal, Palette } from 'lucide-react';
+import { Plus, SquarePen, Settings, Layers, CalendarClock, Blocks, ChartColumn, MessageSquare, Folder, PanelLeft, MoreHorizontal, Palette } from 'lucide-react';
 import { useApp } from '../../store/app';
 import { useSessions } from '../../store/sessions';
 import { pendingBlocks } from '../../../../shared/transcript';
@@ -144,8 +144,9 @@ export function Sidebar({ width }: { width: number }) {
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3">
-        {/* 非固定入口：配置及后续新增入口，随列表一起滚动 */}
-        <NavItem icon={<Settings size={15} />} label={t('sidebar.settings')} active={view.type === 'settings'} onClick={() => setView({ type: 'settings', tab: 'system' })} />
+        {/* 非固定入口：模型管理 / 系统配置及后续新增入口，随列表一起滚动 */}
+        <NavItem icon={<Layers size={15} />} label={t('sidebar.models')} active={view.type === 'models'} onClick={() => setView({ type: 'models' })} />
+        <NavItem icon={<Settings size={15} />} label={t('sidebar.system')} active={view.type === 'system'} onClick={() => setView({ type: 'system' })} />
         <NavItem icon={<Blocks size={15} />} label={t('sidebar.eco')} active={view.type === 'eco'} onClick={() => setView({ type: 'eco' })} />
         <button
           onClick={e => setMoreAnchor(e.currentTarget.getBoundingClientRect())}
